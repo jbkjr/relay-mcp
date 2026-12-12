@@ -6,5 +6,11 @@ export function removeTestNativeTempAlias(home: string, parent = "/Users/Shared"
   const me = process.getuid?.() ?? 0;
   const alias = path.join(parent, `.rn-${me}`);
   const st = fs.lstatSync(alias, { throwIfNoEntry: false });
-  if (st?.isSymbolicLink() && st.uid === me && fs.readlinkSync(alias) === path.join(home, ".rn")) fs.unlinkSync(alias);
+  if (!st?.isSymbolicLink() || st.uid !== me) return;
+  try {
+    if (fs.readlinkSync(alias) === path.join(home, ".rn")) fs.unlinkSync(alias);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "EINVAL") throw err;
+  }
 }

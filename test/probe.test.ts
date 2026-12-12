@@ -6,13 +6,13 @@ import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
+import { REAL_HOME, scratchOnly, until } from "./helpers.ts";
 import { ConfinementRefused, prepareLaunch, type Confinement, type ConfinementPolicy } from "../dist/confine/index.js";
 import { probeBoundary, startDecoySemaphores } from "../dist/confine/probe.js";
 import { openProxy } from "../dist/confine/proxy.js";
 import { dirIdentity, seatbelt, SANDBOX_EXEC } from "../dist/confine/seatbelt.js";
 // Also for its side effect: the test process gets a scratch HOME (see helpers.ts), so the real home
 // comes from there (the user database), not from os.homedir().
-import { REAL_HOME, scratchOnly, until } from "./helpers.ts";
 
 const macOS = process.platform === "darwin" && fs.existsSync(SANDBOX_EXEC);
 /** The installed Node which, like the real home, no probe in these tests may aim at (review r_faba9d17 C3). */

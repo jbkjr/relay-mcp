@@ -6,7 +6,7 @@ import path from "node:path";
 import { removeTestNativeTempAlias } from "./native-temp-alias.ts";
 import { TEST_TEMP_ROOT } from "./temp-root.ts";
 
-export const HOME_VARS = ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GROK_HOME", "GROK_AUTH_PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "RELAY_HOME", "RELAY_WORKTREES", "RELAY_CONFIG"];
+export const HOME_VARS = ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "COPILOT_CACHE_HOME", "GEMINI_CLI_HOME", "GROK_HOME", "GROK_AUTH_PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "RELAY_HOME", "RELAY_WORKTREES", "RELAY_CONFIG"];
 // Keep HOME and every fixture under the shared socket-safe temporary root.
 export const TEST_HOME_PARENT = TEST_TEMP_ROOT;
 const home = fs.realpathSync(fs.mkdtempSync(path.join(TEST_HOME_PARENT, "rth-")));

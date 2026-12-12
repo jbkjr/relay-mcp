@@ -9,8 +9,8 @@ import path from "node:path";
 import { configProtection } from "../core/protected-config.js";
 import { settingsEnvProblem } from "../backends/claude.js";
 import { codexLaunchCheck } from "../backends/codex.js";
-import { codexConfigFile as userCodexConfigFile } from "../hosts/codex.js";
-import { codexVersion, daybreakDoctor } from "../backends/codex-daybreak.js";
+import { codexConfigFile as userCodexConfigFile } from "../hosts/codex-registration.js";
+import { daybreakDoctor } from "../backends/codex-daybreak.js";
 import { stage2SettingsProblems } from "../backends/codex-stage2.js";
 import { stage2Enabled } from "../core/raw-network.js";
 import { sandboxCheckUnavailable } from "../confine/sbcheck.js";
@@ -25,7 +25,7 @@ import { gitExecutable, systemTool } from "../core/executables.js";
 import { turnTempProblems } from "../core/retention.js";
 import { hostDef, HOSTS, type DoctorReport, type HostId } from "../hosts/index.js";
 import { relayVersion } from "./basics.js";
-import { ambiguousNote, first, isRelayCommand, LAUNCHER, relayCommandIdentity, linkPath, locate, npmInstallName, onPath, reinstallCommand, relativePathEntryBefore, relayCommandKind, ROOT, say, sh, errText, type Run } from "./common.js";
+import { ambiguousNote, first, isRelayCommand, LAUNCHER, relayCommandIdentity, linkPath, locate, npmInstallName, onPath, reinstallCommand, relativePathEntryBefore, relayCommandKind, ROOT, say, sh, errText } from "./common.js";
 import { defaultKeyDir, keyFileStatus } from "../core/api-keys.js";
 import { loadBriefs, notesBehind } from "../targets/briefs.js";
 import { doctorRule } from "../core/steering.js";
@@ -56,10 +56,10 @@ export const TESTED_MACOS = ["27.0", "27.0.1", "27.2", "27.2.1"] as const;
 export const testedMacOS = (version: string): boolean => TESTED_MACOS.some((v) => v === version);
 
 
-export function doctor(): Promise<void> {
-  return withTurnSecrets(() => doctorScoped());
+export function doctor(requireBuild?: string): Promise<void> {
+  return withTurnSecrets(() => doctorScoped(requireBuild));
 }
-async function doctorScoped(): Promise<void> {
+async function doctorScoped(requireBuild?: string): Promise<void> {
   let failed = 0;
   let warned = 0;
   const line = (label: string, text: string) => say(redact(`${label.padEnd(Math.max(15, label.length + 1))}${text}`));
@@ -157,6 +157,18 @@ async function doctorScoped(): Promise<void> {
   } catch (err) { codexPinProblem = errText(err); (cfg.targets.codex.pinned !== false && noPinYet() ? warn : fail)("codex pin", codexPinProblem); }
   const codexConfigFile = () => path.join(relayCodexHome(cfg), "config.toml");
   let claudeVersion: number[] | null = null;
+  let codexVersionValue: number[] | null = null;
+  // Cache selectEnvironment per target across CLI version probes, Claude init probe, and environment preview.
+  const selections = new Map<Target, { ok: true; value: ReturnType<typeof selectEnvironment> } | { ok: false; error: string }>();
+  const selectionFor = (target: Target) => {
+    let cached = selections.get(target);
+    if (!cached) {
+      try { cached = { ok: true, value: selectEnvironment(target, cfg, capturedRootEnvironment) }; }
+      catch (err) { cached = { ok: false, error: errText(err) }; }
+      selections.set(target, cached);
+    }
+    return cached;
+  };
   // How the codex launch check's app server said relay's Codex home is signed in, for the codex login line.
   const codexLaunch: { account?: string | null } = {};
   for (const t of TARGETS.filter((t) => cfg.targets[t.id].enabled)) {
@@ -169,9 +181,9 @@ async function doctorScoped(): Promise<void> {
     const from = cli === "codex" && cfg.targets.codex.pinned ? "resolved qualified pin" : onPath ? "found on PATH" : `set by targets.${cli}.bin in the config`;
     // An experimental target not switched on is refused whatever is installed: its CLI is no requirement.
     const refused = !t.qualified && !cfg.targets[cli].experimental;
-    let selection: ReturnType<typeof selectEnvironment>;
-    try { selection = selectEnvironment(t.id, cfg, capturedRootEnvironment); }
-    catch (err) { fail(label, errText(err)); continue; }
+    const sel = selectionFor(t.id);
+    if (!sel.ok) { fail(label, sel.error); continue; }
+    const selection = sel.value;
     registerReleasedEnvironment(selection.env, selection.releasedNames);
     const r = probeVersion(cli, bin, selection.env);
     present[cli] = !r.error && r.status === 0;
@@ -185,6 +197,7 @@ async function doctorScoped(): Promise<void> {
     if (cli === "codex" && codexState.login === "unsafe permissions") warn("codex login", `${path.join(codexState.home, "auth.json")} is not a private regular file (mode 0600); sign in again with CODEX_HOME=${JSON.stringify(codexState.home)} codex login`);
     const v = versionOf(r.stdout);
     if (cli === "claude") claudeVersion = v;
+    if (cli === "codex") codexVersionValue = v;
     const tested = t.tested.join(".");
     const where = `${first(r.stdout)} at ${locate(bin) ?? bin} (${from})`;
     // Launching refuses a CLI older than the version its confinement was verified with, or one whose
@@ -207,7 +220,7 @@ async function doctorScoped(): Promise<void> {
       else line(`${label} key`, `${k.file}: in place and private${optedIn ? "" : " (its content not read, without the opt-in)"}; read before each of its turns and handed to its process alone. ${k.denied === "directory" ? "Relay's sandbox denies its directory to every agent it confines" : `It is outside ${defaultKeyDir()}: relay's sandbox denies the file itself to every agent it confines, its directory staying readable to them`}. Claude's turns may not read it either; Codex's can, as they can read your other files`);
     }
     // A target that takes relay's tools through its own tool discovery (Gemini): offered on every
-    // version, checked at each launch; whether this one is among those it was verified on live.
+    // version, checked at each launch; whether this version was checked live or by source comparison.
     if (t.toolDiscovery) {
       const full = fullVersionOf(r.stdout);
       const verified = t.toolDiscovery.versions.join(", ");
@@ -251,9 +264,11 @@ async function doctorScoped(): Promise<void> {
     else if (link && !link.usable) line("claude init", "not run: Claude's private temp here needs relay's short link usable (see claude temp), and doctor never makes the link");
     else {
       try {
-        const selection = selectEnvironment("claude", cfg, capturedRootEnvironment);
+        const sel = selectionFor("claude");
+        if (!sel.ok) throw new Error(sel.error);
+        const selection = sel.value;
         registerReleasedEnvironment(selection.env, selection.releasedNames);
-        const initProblem = await claudeInitProblem(bin, selection.env, () => linkVersionProblem(claudeVersion, bin, cfg.allow_untested));
+        const initProblem = await claudeInitProblem(bin, selection.env, () => linkVersionProblem(claudeVersion, bin, cfg.allow_untested), claudeVersion);
         if (initProblem) warn("claude init", initProblem);
         else line("claude init", "isolated skills and plugins checked; stopped at init, process ended without a result event (no model turn)");
       } catch {
@@ -307,7 +322,7 @@ async function doctorScoped(): Promise<void> {
     // admission needs, read as admission reads them. Codex's sandbox is off on those turns and relay's
     // own confines their commands, so the profile judged above does not apply to them.
     if (stage2Enabled(process.env, cfg)) {
-      const wrong = stage2SettingsProblems(cfg, codexEnv, codexVersion(cfg.targets.codex.bin, codexEnv));
+      const wrong = stage2SettingsProblems(cfg, codexEnv, codexVersionValue);
       if (wrong.length) warn("codex stage 2", `relay refuses Codex stage-2 jobs here: ${wrong.join("; ")}; no native strict or raw fallback`);
       else line("codex stage 2", "switched on: standing network grants (including child_network and kept grants on resume) use relay's executor and mediated proxy each turn; raw grants use raw egress. Codex's sandbox is off, relay confines commands and reads settings back. No Go/Swift TLS until Release B; tools ignoring proxy variables fail closed. Hosted search remains at OpenAI, disabled with never.hosts");
       // Each turn's teardown asks the kernel which processes are the turn's (the survivor sweep); without the helper, every turn is refused.
@@ -329,10 +344,13 @@ async function doctorScoped(): Promise<void> {
   // An npm install has no checkout: its build is named by relay's build identity (the version and the
   // hash a shipped Codex pin names, core/build-identity.ts), with the commit its stamp records.
   const stamp = buildInfo();
+  const changes = stamp?.dirty === null ? " with unknown working tree status" : stamp?.dirty ? " with uncommitted changes" : "";
+  const built = stamp?.commit ? `built from ${stamp.commit}${changes}${stamp.built_at ? ` on ${stamp.built_at}` : ""}` : "";
   const npmName = npmInstallName();
+  const at = !npmName && stamp?.commit && gitVersion?.status === 0 ? checkoutHead(git!) : null;
   const rebuild = `cd ${sh([ROOT])} && npm ci && npm run build, then relay install <host> --write and restart the host's sessions`;
   if (npmName) {
-    const from = stamp?.commit ? `; built from ${stamp.commit}${stamp.dirty ? " with uncommitted changes" : ""}${stamp.built_at ? ` on ${stamp.built_at}` : ""}` : "";
+    const from = built ? `; ${built}` : "";
     let id: string | null = null;
     try { id = describeBuild(buildIdentity(ROOT)); } catch (err) {
       warn("build", `an npm install of ${npmName} (no git checkout), but relay could not take its build identity: ${errText(err)}. Reinstall it: npm install -g ${npmName}@${relayVersion()}`);
@@ -342,14 +360,17 @@ async function doctorScoped(): Promise<void> {
   else if (!stamp) warn("build", `no build stamp (${path.join("dist", "build-info.json")}), so relay cannot tell which commit dist/ was built from. Rebuild: ${rebuild}`);
   else if (!stamp.commit) line("build", "built outside a git checkout, so relay cannot tell which commit it was built from");
   else {
-    const top = gitVersion?.status === 0 ? spawnSync(git!, ["-C", ROOT, "rev-parse", "--show-toplevel"], { encoding: "utf8" }) : null;
-    const head = top?.status === 0 && canonical(top.stdout.trim()) === canonical(ROOT) ? spawnSync(git!, ["-C", ROOT, "rev-parse", "--verify", "-q", "HEAD"], { encoding: "utf8" }) : null;
-    const at = head?.status === 0 ? head.stdout.trim() : null;
-    const built = `built from ${stamp.commit}${stamp.dirty ? " with uncommitted changes" : ""}${stamp.built_at ? ` on ${stamp.built_at}` : ""}`;
     if (!at && !fs.existsSync(path.join(ROOT, ".git"))) line("build", `${built}; ${ROOT} is not a git checkout or an npm install, so there is no checkout's HEAD to compare it with`);
     else if (!at) line("build", `${built}; relay could not read the checkout's HEAD`);
     else if (at === stamp.commit) line("build", `${built}, the checkout's HEAD`);
     else warn("build", `${built}, but the checkout is now at ${at}, so the code running is not what the checkout holds. Rebuild: ${rebuild}`);
+  }
+  if (requireBuild !== undefined) {
+    // An old doctor can silently ignore extra arguments. The scripts require both
+    // this exact acknowledgment and success of the complete doctor run.
+    if (at === requireBuild && stamp?.commit === at && stamp.dirty === false && stamp.built_at && Number.isFinite(Date.parse(stamp.built_at))) {
+      say(`relay-build-match=${at}`);
+    } else fail("build", `cannot confirm a clean build of ${requireBuild} at the checkout's HEAD`);
   }
 
   /** One line on whether a host's registration runs this checkout's launcher, in the current form. */
@@ -418,9 +439,9 @@ async function doctorScoped(): Promise<void> {
   const enabled = TARGETS.filter((t) => cfg.targets[t.id].enabled);
   line("credentials", enabled.map((t) => `${targetLabel(t, t.id)}: ${t.capabilities.login === "key-only" ? "every inherited API key removed; only the key from its key file" : authFor(cfg, t.id) === "any" ? "only its own selected authentication inputs eligible; every other vendor's removed" : "every vendor's API keys removed"}`).join("; "));
   for (const t of TARGETS) {
-    let preview: ReturnType<typeof selectEnvironment>;
-    try { preview = selectEnvironment(t.id, cfg, capturedRootEnvironment); }
-    catch (err) { line("environment", `${t.id}: refused: ${errText(err)}`); continue; }
+    const sel = selectionFor(t.id);
+    if (!sel.ok) { line("environment", `${t.id}: refused: ${sel.error}`); continue; }
+    const preview = sel.value;
     line("environment", `${t.id}: ${preview.policy.policy}; standing pass names: ${preview.policy.pass.join(", ") || "none"}; request-eligible names: ${preview.policy.request.join(", ") || "none"}`);
     // One line per outcome and reason, naming every variable it covers (included first): a line
     // per variable made this section as long as the environment, for each target.
@@ -515,6 +536,13 @@ function doctorExtensions(cfg: RelayConfig, line: (l: string, t: string) => void
   }
 }
 
+function checkoutHead(git: string): string | null {
+  const top = spawnSync(git, ["-C", ROOT, "rev-parse", "--show-toplevel"], { encoding: "utf8" });
+  if (top.status !== 0 || canonical(top.stdout.trim()) !== canonical(ROOT)) return null;
+  const head = spawnSync(git, ["-C", ROOT, "rev-parse", "--verify", "-q", "HEAD"], { encoding: "utf8" });
+  return head.status === 0 ? head.stdout.trim() : null;
+}
+
 /** What `npm run build` recorded about the build (scripts/stamp-build.mjs), or null without a readable stamp. */
 function buildInfo(): { commit: string | null; dirty: boolean | null; built_at?: string } | null {
   try {
@@ -525,5 +553,3 @@ function buildInfo(): { commit: string | null; dirty: boolean | null; built_at?:
     return null;
   }
 }
-
-export { relayVersion };

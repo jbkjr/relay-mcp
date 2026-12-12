@@ -4,8 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { parse } from "smol-toml";
-import { codexBlock } from "../dist/hosts/codex.js";
 import { adoptRun, harness, claudeFloor, claudeReadDeny, passed, task, until, type Harness, type Rec, type Rule } from "./helpers.ts";
+import { codexBlock } from "../dist/hosts/codex.js";
 
 const SECRET = "CALLER-PRIVATE-REVIEW";
 const REVIEWER_SECRET = "REVIEWER-SECRET-FINDING";

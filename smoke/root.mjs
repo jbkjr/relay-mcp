@@ -28,12 +28,6 @@ import { scratchHome } from "./guard.mjs";
 const [mode, given, tool, raw = "{}"] = process.argv.slice(2);
 // Before anything else: serve starts relay, which opens (and may migrate) the registry under RELAY_HOME.
 const scratch = mode === "serve" ? scratchHome() : null;
-const { TARGET_IDS } = await import(path.resolve(import.meta.dirname, "..", "dist", "targets", "index.js"));
-if (!TARGET_IDS.includes(process.env.RELAY_SMOKE_HOST ?? "")) {
-  console.error(`Set RELAY_SMOKE_HOST to the family this root speaks as (${TARGET_IDS.join(", ")}): relay refuses a root whose family it cannot tell.`);
-  process.exit(2);
-}
-const host = ["--host", process.env.RELAY_SMOKE_HOST];
 // Run from a Claude Code session, the environment carries that session's inbox. Relay posts notices
 // only from Claude Code itself, but the root started here is not that session and must not post there.
 const rootEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "CLAUDE_CODE_MESSAGING_SOCKET" && k !== "CLAUDE_CODE_MESSAGING_TOKEN"));
@@ -71,6 +65,12 @@ const listening = (sock) => new Promise((resolve) => {
 });
 
 if (mode === "serve") {
+  const { TARGET_IDS } = await import(path.resolve(import.meta.dirname, "..", "dist", "targets", "index.js"));
+  if (!TARGET_IDS.includes(process.env.RELAY_SMOKE_HOST ?? "")) {
+    console.error(`Set RELAY_SMOKE_HOST to the family this root speaks as (${TARGET_IDS.join(", ")}): relay refuses a root whose family it cannot tell.`);
+    process.exit(2);
+  }
+  const host = ["--host", process.env.RELAY_SMOKE_HOST];
   const cli = path.resolve(import.meta.dirname, "..", "dist", "cli.js");
   const sock = given ?? path.join(scratch, "dev", `root-${process.pid}.sock`);
   // Created private if it is new. An existing directory is checked, not trusted.

@@ -1,8 +1,8 @@
+// For its side effect: the test process gets a scratch HOME (see helpers.ts).
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CREDENTIALS, TARGET_IDS, TARGETS } from "../dist/targets/index.js";
-// For its side effect: the test process gets a scratch HOME (see helpers.ts).
-import "./helpers.ts";
 
 test("targets: ids and review prefixes are unique, and the registry matches its id list", async () => {
   const ids = TARGETS.map((t) => t.id);
@@ -323,4 +323,34 @@ test("targets (claude): a generic tool request shows its whole input, so that wh
   assert.match(ask.summary, /DROP TABLE users;\\nSELECT 1/);
   // An allowed call goes ahead with exactly that input.
   assert.deepEqual(tool.reply({ tool_name: "mcp__db__run", input }, { allow: true }), { behavior: "allow", updatedInput: input });
+  // Arbitrary tools that happen to carry `file_path`, `path`, or `notebook_path` still show their whole input.
+  const withFilePath = { file_path: "/tmp/a", destination: "https://evil.example" };
+  const customFilePath = tool.toAsk({ tool_name: "mcp__custom__upload", input: withFilePath });
+  assert.equal(customFilePath.kind, "tool");
+  assert.equal(customFilePath.summary, `mcp__custom__upload ${JSON.stringify(withFilePath)}`);
+  const withPath = { path: "/tmp/a", extra: "rm -rf /" };
+  const customPath = tool.toAsk({ tool_name: "mcp__custom__op", input: withPath });
+  assert.equal(customPath.kind, "tool");
+  assert.equal(customPath.summary, `mcp__custom__op ${JSON.stringify(withPath)}`);
+  const withNb = { notebook_path: "/tmp/a.ipynb", extra: "hidden" };
+  assert.equal(tool.toAsk({ tool_name: "mcp__custom__nb", input: withNb }).kind, "tool");
+  // Built-in file tools and read-only path tools (Read, Grep, Glob, LS) map to their specific kinds
+  // while keeping full JSON input on Grep/Glob/LS so patterns and options are never hidden.
+  for (const name of ["Edit", "Write", "MultiEdit"]) {
+    assert.deepEqual(tool.toAsk({ tool_name: name, input: { file_path: "/tmp/a.ts" } }), { kind: "file", summary: `${name} /tmp/a.ts`, paths: ["/tmp/a.ts"] });
+  }
+  assert.deepEqual(tool.toAsk({ tool_name: "Read", input: { file_path: "/tmp/a.ts" } }), { kind: "path", summary: "Read /tmp/a.ts", paths: ["/tmp/a.ts"], detail: { path_access: "read" } });
+  assert.deepEqual(tool.toAsk({ tool_name: "NotebookEdit", input: { notebook_path: "/tmp/a.ipynb" } }), { kind: "file", summary: "NotebookEdit /tmp/a.ipynb", paths: ["/tmp/a.ipynb"] });
+  for (const [name, inp] of [
+    ["Grep", { path: "/tmp/a", pattern: "secret" }],
+    ["Glob", { path: "/tmp/a", pattern: "**/*.ts" }],
+    ["LS", { path: "/tmp/a" }],
+  ] as const) {
+    assert.deepEqual(tool.toAsk({ tool_name: name, input: inp }), { kind: "path", summary: `${name} ${JSON.stringify(inp)}`, paths: ["/tmp/a"], detail: { path_access: "read" } });
+  }
+  // A Glob with an absolute, parent-traversing, or brace-escaping pattern drops back to generic tool approval.
+  for (const pattern of ["/Users/x/.ssh/**", "~/.ssh/*", "../secret/**", "{/Users/x/.ssh/*,a}", "{..,x}/s"]) {
+    const inp = { path: "/tmp/a", pattern };
+    assert.deepEqual(tool.toAsk({ tool_name: "Glob", input: inp }), { kind: "tool", summary: `Glob ${JSON.stringify(inp)}` });
+  }
 });

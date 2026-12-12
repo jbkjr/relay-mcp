@@ -54,9 +54,15 @@ function sessionId(): number | null {
  * relay servers (relay_procs). Identified by pid and start time, so a number the system has given
  * to another process since is not mistaken for one of them.
  */
-function launchedProcesses(): Map<number, { start: string | null; what: string }> {
-  const out = new Map<number, { start: string | null; what: string }>();
-  const add = (pid: number | null, start: string | null, what: string) => { if (pid && pid > 1) out.set(pid, { start: start ? normal(start) : null, what }); };
+function launchedProcesses(): Map<number, { start: string | null; what: string }[]> {
+  const out = new Map<number, { start: string | null; what: string }[]>();
+  const add = (pid: number | null, start: string | null, what: string) => {
+    if (!pid || pid <= 1) return;
+    const entry = { start: start ? normal(start) : null, what };
+    const list = out.get(pid);
+    if (list) list.push(entry);
+    else out.set(pid, [entry]);
+  };
   for (const n of db().prepare("SELECT id, worker_pid, worker_start, agent_pid, agent_start FROM nodes WHERE worker_pid > 1 OR agent_pid > 1").all() as { id: string; worker_pid: number | null; worker_start: string | null; agent_pid: number | null; agent_start: string | null }[]) {
     add(n.worker_pid, n.worker_start, `relay's worker for ${n.id}`);
     add(n.agent_pid, n.agent_start, `the agent of ${n.id}`);
@@ -117,8 +123,9 @@ export function launchedTree(env: NodeJS.ProcessEnv = process.env, probe: Presen
   if (!launched.size && !recordedLeaders.size) return null;
   // Ancestry: a live launched process, matched by pid and start time.
   const liveAncestor = (pid: number) => {
-    const known = launched.get(pid), row = table.get(pid);
-    return known && row && (!known.start || known.start === row.start) ? known.what : null;
+    const entries = launched.get(pid), row = table.get(pid);
+    if (!entries || !row) return null;
+    return entries.find((e) => !e.start || e.start === row.start)?.what ?? null;
   };
   const seen = new Set<number>();
   for (let pid = table.get(self)?.parent ?? process.ppid; pid > 1 && !seen.has(pid); pid = table.get(pid)?.parent ?? 0) {

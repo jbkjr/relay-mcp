@@ -6,7 +6,7 @@
 import crypto from "node:crypto";
 import { canReadItem, UNAVAILABLE, callScope, refused, type Instance, type Json, type ToolCall } from "./caller.js";
 import { db, now, sleep, tx } from "./db.js";
-import { procStart, sameProcess } from "./procs.js";
+import { processGone, procStart } from "./procs.js";
 
 export interface CallRow {
   scope: string;
@@ -51,7 +51,7 @@ export function claimCall(scope: string, tool: string, requestId: string, args: 
   const token = crypto.randomBytes(12).toString("hex");
   return tx(() => {
     const held = db().prepare("SELECT * FROM calls WHERE scope = ? AND request_id = ? AND node_id = ''").get(scope, requestId) as CallRow | undefined;
-    if (held && !sameProcess(held.owner_pid, held.owner_start)) db().prepare("DELETE FROM calls WHERE scope = ? AND request_id = ? AND claim = ?").run(scope, requestId, held.claim);
+    if (held && processGone(held.owner_pid, held.owner_start)) db().prepare("DELETE FROM calls WHERE scope = ? AND request_id = ? AND claim = ?").run(scope, requestId, held.claim);
     const won = db().prepare("INSERT OR IGNORE INTO calls (scope, request_id, tool, args_hash, node_id, turn_id, claim, owner_pid, owner_start, created_at) VALUES (?, ?, ?, ?, '', NULL, ?, ?, ?, ?)")
       .run(scope, requestId, tool, hash, token, process.pid, procStart(process.pid), now());
     if (Number(won.changes) === 1) return { claimed: token };

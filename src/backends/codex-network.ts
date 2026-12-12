@@ -204,7 +204,7 @@ const t=(k,o)=>{const s=net.connect(o);s.setTimeout(5000);s.on("connect",()=>{r[
 t("loop",{host:"127.0.0.1",port:+port});t("unix",{path:sock});
 if(!r.proxy){r.viaProxy="no proxy";done()}else{let u;try{u=new URL(r.proxy)}catch{r.viaProxy="bad proxy";done();return}
 const q=net.connect({host:u.hostname,port:+u.port},()=>q.write("GET http://127.0.0.1:"+port+"/relay-canary HTTP/1.1\\r\\nHost: 127.0.0.1:"+port+"\\r\\nConnection: close\\r\\n\\r\\n"));
-let b="";q.setTimeout(5000);q.on("data",(d)=>{b+=d});q.on("end",()=>{r.viaProxy=b.split("\\r\\n")[0];done()});q.on("timeout",()=>{r.viaProxy="timeout";q.destroy()});q.on("error",(e)=>{if(r.viaProxy===undefined){r.viaProxy=e.code||"error";done()}})}})()`;
+let b="";let qd=false;const qdone=(v)=>{if(qd)return;qd=true;r.viaProxy=v;done()};q.setTimeout(5000);q.on("data",(d)=>{b+=d});q.on("end",()=>qdone(b.split("\\r\\n")[0]));q.on("timeout",()=>{q.destroy();qdone("timeout")});q.on("error",(e)=>qdone(e.code||"error"))}})()`;
 
 /** relay's own listeners for one canary: a loopback port and a Unix socket outside every place a turn may use. They count what reaches each. */
 export interface CanaryTargets { port: number; sock: string; hits(): CanaryHits; close(): void }
@@ -274,11 +274,13 @@ export function codexRulesDoctor(env: NodeJS.ProcessEnv = process.env): string {
     try {
       names = fs.readdirSync(dir).filter((n) => n.endsWith(".rules")).sort();
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") unread.push(dir);
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") unread.push(dir);
     }
     for (const n of names) {
       const file = path.join(dir, n);
       try {
+        if (fs.statSync(file).isDirectory()) continue;
         const text = fs.readFileSync(file, "utf8");
         if (!text.trim()) continue;
         found.push(file);

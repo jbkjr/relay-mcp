@@ -224,7 +224,7 @@ export function sweepStaleScratch(root: string, o: { uid?: number; alive?: (pid:
   let names: string[];
   try { names = fs.readdirSync(root); } catch { return removed; }
   for (const name of names) {
-    if (!/^relay-[a-z0-9-]+-[A-Za-z0-9]{6}$/.test(name)) continue;
+    if (!/^(?:relay-[a-z0-9-]+-|r[hw])[A-Za-z0-9]{6}$/.test(name)) continue;
     const dir = path.join(root, name), owner = ownerFile(dir);
     let st: fs.Stats, ost: fs.Stats, pid: number;
     try { st = fs.lstatSync(dir); ost = fs.lstatSync(owner); pid = Number(fs.readFileSync(owner, "utf8").trim()); } catch { continue; }
@@ -239,6 +239,12 @@ export function sweepStaleScratch(root: string, o: { uid?: number; alive?: (pid:
 const nonTempTrees = new Set<string>();
 process.on("exit", () => { for (const dir of nonTempTrees) { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(ownerFile(dir), { force: true }); } });
 let staleSwept = false;
+export function removeNonTempScratch(dir: string): void {
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  fs.rmSync(ownerFile(dir), { force: true });
+  nonTempTrees.delete(dir);
+}
+
 export function nonTempScratch(prefix: string): string {
   if (!staleSwept && process.platform === "darwin" && process.env.RELAY_TEST_KEEP_SCRATCH !== "1") { staleSwept = true; sweepStaleScratch("/Users/Shared"); }
   const dir = scratchOnly(fs.realpathSync(fs.mkdtempSync(path.join(process.platform === "darwin" ? "/Users/Shared" : os.tmpdir(), prefix))));
@@ -481,279 +487,312 @@ export const task = (name: string) => `assignment:\\s+${name}$`;
 export async function harness(rules: Rule[] = [], config: Record<string, unknown> = {}, extraEnv: Record<string, string> = {}): Promise<Harness> {
   // Write grants must not live under shared temp. A disposable tree outside it also keeps
   // native sandboxes' default temp allowances from weakening the fixtures' fake homes.
-  const tmp = config.allow_temp_home === false
-    ? fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relay-test-")))
-    : nonTempScratch("relay-test-");
+  const tmpIsNonTemp = config.allow_temp_home !== false;
+  const tmp = tmpIsNonTemp
+    ? nonTempScratch("relay-test-")
+    : fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relay-test-")));
   const home = path.join(tmp, "home");
   const stub = path.join(tmp, "stub");
   const repo = path.join(tmp, "repo");
   // HOME for relay, its agents and git: a scratch one, never the real home folder.
   // Short enough for Claude's private-temp limit (44 bytes including /claude-<uid>).
   const userHome = nonTempScratch("rh");
-  for (const d of [home, stub, repo, userHome]) fs.mkdirSync(d, { recursive: true });
-  fs.writeFileSync(path.join(stub, "log.jsonl"), "");
-  fs.writeFileSync(path.join(tmp, "scenario.json"), JSON.stringify({ rules }));
-  // Each stubbed target's CLI is its stub; a test's own targets settings are added to that.
-  const targets: Record<string, Record<string, unknown>> = Object.fromEntries(STUB_TARGETS.map((t) => [t, { bin: stubBin(t), ...(t === "codex" ? { pinned: false } : {}) }]));
-  for (const [t, v] of Object.entries((config.targets ?? {}) as Record<string, Record<string, unknown>>)) targets[t] = { ...targets[t], ...v };
-  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({
-    // Test homes live under the temp directory, which production refuses.
-    cancel_grace_ms: 300, block_s: 30, allow_temp_home: true, ...config, targets,
-    // The fixture deliberately discloses only its synthetic stub controls. Production's default
-    // allowlist must apply in tests too; never automatically pass credential canaries in extraEnv.
-    child_env: {
-      ...((config.child_env ?? {}) as Record<string, unknown>),
-      // The stubs' controls: the three this harness sets below (the stub agent reads its rules from
-      // STUB_SCENARIO), and any STUB_* a test sets in its own environment or in extraEnv.
-      pass: [...new Set(["STUB_DIR", "STUB_SCENARIO", "STUB_TEMP_ROOT", ...[...Object.keys(process.env), ...Object.keys(extraEnv)].filter((name) => name.startsWith("STUB_")), ...(((config.child_env as { pass?: string[] } | undefined)?.pass) ?? [])])],
-    },
-  }));
-  const g = (...a: string[]) => execFileSync("git", a, { cwd: repo, stdio: "pipe", env: { PATH: process.env.PATH, HOME: userHome } });
-  g("init", "-q", "-b", "main");
-  g("config", "user.name", "test");
-  g("config", "user.email", "test@example.com");
-  fs.writeFileSync(path.join(repo, "README.md"), "sample\n");
-  g("add", "-A");
-  g("commit", "-q", "-m", "init");
-
-  // The machine's temporary directory is shared with every other relay on it, the live install's
-  // among them: no test may sweep it (core/retention.ts sweepTemps). So a worker's daily
-  // housekeeping, which sweeps it, is marked done already (a test that wants it removes
-  // <home>/housekeeping and gives relay a TMPDIR of its own), and relay clean, which sweeps whatever
-  // the config, runs with a private one, unless the test gives its own. Short, so that relay's
-  // socket names fit in it: a Unix socket's path may not exceed 103 bytes.
-  fs.writeFileSync(path.join(home, "housekeeping"), "marked done by the test harness\n");
-  // Claude network turns: the stub Claude's model endpoint, which the turn's proxy serves from this
-  // tiny server (RELAY_DEV_MODEL_STUB, set below), so that its model request needs no network.
-  const modelStub = net.createServer((c) => {
-    c.on("error", () => {});
-    c.once("data", () => c.end("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"));
-  });
-  await new Promise<void>((r) => modelStub.listen(0, "127.0.0.1", r));
-  modelStub.unref();
-  fs.mkdirSync(path.join(home, "dev"), { recursive: true });
-  fs.writeFileSync(path.join(home, "dev", "claude-model-stub.json"), JSON.stringify({ host: "model.relay-test.invalid", port: (modelStub.address() as net.AddressInfo).port }));
-  const cliTmp = fs.realpathSync(fs.mkdtempSync("/tmp/rh-"));
-
-  const env: Record<string, string> = {};
-  // Nothing of the session running the tests: relay reads its host from these (and would post to its
-  // inbox), and an endpoint it set (the Claude desktop app sets one for the MCP servers it starts)
-  // would send agents elsewhere, and relay rightly refuses to pass it on (tests that need one set it
-  // through extraEnv).
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("RELAY_") && !hostVar(k) && !HOME_VARS.includes(k)) env[k] = v;
-  // Stand-ins for pbcopy and pbpaste, under the system temp directory as testSystemTools requires:
-  // relay's room open puts a prompt on the clipboard, and no test may touch the person's own.
-  const clipDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relay-clip-")));
-  const clipFile = path.join(clipDir, "clipboard"), clipLog = path.join(clipDir, "copies.jsonl"), clipFail = path.join(clipDir, "fail");
-  fs.writeFileSync(clipFile, "");
-  fs.writeFileSync(path.join(clipDir, "pbcopy"), `#!/bin/sh\n[ -e "${clipFail}" ] && exit 1\ncat > "${clipFile}"\n/usr/bin/python3 -c 'import json,sys; print(json.dumps(open(sys.argv[1]).read()))' "${clipFile}" >> "${clipLog}"\n`, { mode: 0o755 });
-  fs.writeFileSync(path.join(clipDir, "pbpaste"), `#!/bin/sh\ncat "${clipFile}"\n`, { mode: 0o755 });
-  Object.assign(env, { HOME: userHome, STUB_TEMP_ROOT: fs.realpathSync(os.tmpdir()), RELAY_TEST_SYSTEM_TOOLS: clipDir }, extraEnv, { RELAY_HOME: home, RELAY_DEV_MODEL_STUB: "1", STUB_DIR: stub, STUB_SCENARIO: path.join(tmp, "scenario.json") });
-  scratchEnv(env);
-
+  let modelStub: net.Server | undefined;
+  let cliTmp: string | undefined;
+  let clipDir: string | undefined;
   const clients: Client[] = [];
-  const connect = async (o: InstanceOpts) => {
-    // Instance-specific stub controls need the same explicit fixture passes as extraEnv. Never
-    // pass arbitrary instance variables: endpoint and credential tests must keep real guards.
-    const controls = Object.keys(o.env ?? {}).filter((name) => name.startsWith("STUB_"));
-    if (controls.length) {
-      const file = path.join(home, "config.json"), cfg = JSON.parse(fs.readFileSync(file, "utf8"));
-      cfg.child_env ??= {};
-      cfg.child_env.pass = [...new Set([...(cfg.child_env.pass ?? []), ...controls])];
-      fs.writeFileSync(file, JSON.stringify(cfg));
-    }
-    // With `elicit`, the client behaves like a host that can put relay's questions to the user.
-    const client = new Client(o.clientInfo ?? { name: o.args?.includes("--host") ? (o.args[o.args.indexOf("--host") + 1] === "claude" ? "claude-code" : "codex-mcp-client") : "test", version: "0" }, { capabilities: { ...(o.elicit ? { elicitation: {} } : {}), ...(o.desktopUi ? { extensions: { "io.modelcontextprotocol/ui": {} } } : {}) } });
-    if (o.elicit) {
-      // Withdrawn questions are tracked here: the SDK's client ignores a cancellation of request id 0, the first a server sends.
-      const open = new Map<string | number, AbortController>();
-      client.setNotificationHandler(CancelledNotificationSchema, (n) => open.get(n.params.requestId!)?.abort());
-      client.setRequestHandler(ElicitRequestSchema, async (req, extra) => {
-        const ctl = new AbortController();
-        open.set(extra.requestId, ctl);
-        try {
-          return (await o.elicit!(req.params.message, ctl.signal, req.params as Rec)) as never;
-        } finally {
-          open.delete(extra.requestId);
-        }
-      });
-    }
-    await client.connect(new StdioClientTransport({ command: process.execPath, args: [o.cli ?? CLI, "mcp", ...(o.args ?? [])], env: scratchEnv({ ...env, ...(o.env ?? {}) }), cwd: o.cwd ?? repo }));
-    clients.push(client);
-    const call = async (tool: string, args: Record<string, unknown> = {}, opts: CallOpts = {}) => {
-      const { meta, ...request } = opts;
-      const res = (await client.callTool({ name: tool, arguments: args, ...(meta ? { _meta: meta } : {}) }, undefined, { timeout: 120000, ...request })) as Rec;
-      if (res.isError) return { tool_error: res.content[0].text } as Rec;
-      return JSON.parse(res.content[0].text) as Rec;
-    };
-    const tools = async () => (await client.listTools()).tools.map((t) => t.name).sort();
-    return { call, tools, toolDefinitions: async () => (await client.listTools()).tools, close: () => client.close() };
-  };
-  const sql = (query: string, ...params: unknown[]) => {
-    const d = new DatabaseSync(path.join(home, "relay.db"));
-    d.exec("PRAGMA busy_timeout = 10000;");
-    try {
-      return d.prepare(query).all(...(params as never[])) as Rec[];
-    } finally {
-      d.close();
-    }
-  };
-
-  /**
-   * A root session whose host is chosen per call. Relay refuses to reach anything from a root
-   * session whose host it cannot tell, and refuses a target of the caller's own family, so the
-   * tests' sessions declare a host, as an installed relay does. One session per host is opened as
-   * needed: a call naming a target goes to a host of another family; a call naming existing items
-   * goes to the session whose run they are in; anything else goes to the host used last.
-   */
-  const routed = async (o: InstanceOpts) => {
-    const sessions = new Map<Target, Awaited<ReturnType<typeof connect>>>();
-    const runHost = new Map<string, Target>();
-    let last: Target = hostFor(STUB_TARGETS[0]);
-    const session = async (host: Target) => {
-      if (!sessions.has(host)) sessions.set(host, await connect({ ...o, args: [...(o.args ?? []), "--host", host] }));
-      return sessions.get(host)!;
-    };
-    /** The run an item is in, and the target of the agent it concerns. */
-    const whereIs = (id: string): { run?: string; target?: string } => {
-      try {
-        if (id.startsWith("run_")) return { run: id };
-        const row = sql("SELECT run_id, target FROM nodes WHERE id = ?", id)[0]
-          ?? sql("SELECT r.run_id, n.target FROM requests r JOIN nodes n ON n.id = r.node_id WHERE r.id = ?", id)[0];
-        return { run: row?.run_id, target: row?.target ?? undefined };
-      } catch {
-        return {}; // No registry yet.
-      }
-    };
-    const ids = (v: unknown, out: string[] = []): string[] => {
-      if (typeof v === "string" && /^(run|[jtpdrq])_[0-9a-f]{8}$/.test(v)) out.push(v);
-      else if (v && typeof v === "object") for (const x of Object.values(v)) ids(x, out);
-      return out;
-    };
-    const call = async (tool: string, args: Record<string, unknown> = {}, opts: CallOpts = {}) => {
-      const named = ["thread_id", "job_id", "id", "discussion_id", "review_id", "with", "request_id"].map((k) => args[k]).filter((v): v is string => typeof v === "string");
-      // The session whose run it is; for a run no session of this instance has used yet, a host that may reach its agent.
-      const found = named.map(whereIs);
-      const owner = found.map((f) => (f.run ? runHost.get(f.run) : undefined)).find(Boolean)
-        ?? found.map((f) => (f.target && STUB_TARGETS.includes(f.target as Target) ? hostFor(f.target) : undefined)).find(Boolean);
-      // review's target is what to review; its agent is the reviewer.
-      const wanted = (tool === "review" ? args.reviewer : args.target) as string | undefined;
-      const host = owner ?? (wanted && STUB_TARGETS.includes(wanted as Target) ? hostFor(wanted) : last);
-      last = host;
-      const res = await (await session(host)).call(tool, args, opts);
-      for (const id of ids(res)) {
-        const run = whereIs(id).run;
-        if (run && !runHost.has(run)) runHost.set(run, host);
-      }
-      return res;
-    };
-    return {
-      call,
-      tools: async () => (await session(last)).tools(),
-      toolDefinitions: async () => (await session(last)).toolDefinitions(),
-      close: async () => {
-        for (const s of sessions.values()) await s.close();
+  try {
+    for (const d of [home, stub, repo, userHome]) fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(stub, "log.jsonl"), "");
+    fs.writeFileSync(path.join(tmp, "scenario.json"), JSON.stringify({ rules }));
+    // Each stubbed target's CLI is its stub; a test's own targets settings are added to that.
+    const targets: Record<string, Record<string, unknown>> = Object.fromEntries(STUB_TARGETS.map((t) => [t, { bin: stubBin(t), ...(t === "codex" ? { pinned: false } : {}) }]));
+    for (const [t, v] of Object.entries((config.targets ?? {}) as Record<string, Record<string, unknown>>)) targets[t] = { ...targets[t], ...v };
+    fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({
+      // Test homes live under the temp directory, which production refuses.
+      cancel_grace_ms: 300, block_s: 30, allow_temp_home: true, ...config, targets,
+      // The fixture deliberately discloses only its synthetic stub controls. Production's default
+      // allowlist must apply in tests too; never automatically pass credential canaries in extraEnv.
+      child_env: {
+        ...((config.child_env ?? {}) as Record<string, unknown>),
+        // The stubs' controls: the three this harness sets below (the stub agent reads its rules from
+        // STUB_SCENARIO), and any STUB_* a test sets in its own environment or in extraEnv.
+        pass: [...new Set(["STUB_DIR", "STUB_SCENARIO", "STUB_TEMP_ROOT", ...[...Object.keys(process.env), ...Object.keys(extraEnv)].filter((name) => name.startsWith("STUB_")), ...(((config.child_env as { pass?: string[] } | undefined)?.pass) ?? [])])],
       },
-    };
-  };
-  const instance = (o: InstanceOpts) => {
-    // childOf is asynchronous: given its promise, the instance would quietly be a root session.
-    if (typeof (o as { then?: unknown }).then === "function") throw new Error("instance() was given a promise: await childOf first");
-    return o.host === null ? connect(o) : o.args?.includes("--context") || o.args?.includes("--host") ? connect(o) : routed(o);
-  };
-  const root = await routed({});
+    }));
+    const g = (...a: string[]) => execFileSync("git", a, { cwd: repo, stdio: "pipe", env: { PATH: process.env.PATH, HOME: userHome } });
+    g("init", "-q", "-b", "main");
+    g("config", "user.name", "test");
+    g("config", "user.email", "test@example.com");
+    fs.writeFileSync(path.join(repo, "README.md"), "sample\n");
+    g("add", "-A");
+    g("commit", "-q", "-m", "init");
 
-  const log = () => fs.readFileSync(path.join(stub, "log.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Rec);
-  const environmentSocket = (nodeId: string): string | undefined => {
-    const node = sql("SELECT run_id FROM nodes WHERE id = ?", nodeId)[0];
-    const file = path.join(home, "runs", node.run_id, "nodes", nodeId, "claude-mcp.json");
-    const claudeArgs: string[] = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")).mcpServers?.relay?.args ?? [] : [];
-    // Codex's launcher is in its actual -c flags, rather than a file. Both use env -i.
-    const codexArgs: string[] | undefined = log().filter((r) => r.event === "start").flatMap((r) => r.argv ?? [])
-      .filter((arg: string) => arg.startsWith("mcp_servers.relay.args="))
-      .map((arg: string) => JSON.parse(arg.slice("mcp_servers.relay.args=".length)))
-      .findLast((args: string[]) => args.includes(`RELAY_NODE_ID=${nodeId}`));
-    const args = codexArgs ?? claudeArgs;
-    return args.find((arg) => arg.startsWith("RELAY_ENV_SOCKET="))?.slice("RELAY_ENV_SOCKET=".length);
-  };
-  const servers: net.Server[] = [];
-  let inboxes = 0;
-  const inbox = async () => {
-    const socket = path.join(tmp, `inbox-${++inboxes}.sock`);
-    const posts: { token?: string; text: string }[] = [];
-    const server = net.createServer((c) => {
-      let buf = "";
-      c.on("data", (d) => (buf += d.toString("utf8")));
-      c.on("end", () => {
-        const lines = buf.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Rec);
-        posts.push({ token: lines.find((l) => l.type === "auth")?.token, text: lines.find((l) => l.type === "user")?.message?.content });
-      });
+    // The machine's temporary directory is shared with every other relay on it, the live install's
+    // among them: no test may sweep it (core/retention.ts sweepTemps). So a worker's daily
+    // housekeeping, which sweeps it, is marked done already (a test that wants it removes
+    // <home>/housekeeping and gives relay a TMPDIR of its own), and relay clean, which sweeps whatever
+    // the config, runs with a private one, unless the test gives its own. Short, so that relay's
+    // socket names fit in it: a Unix socket's path may not exceed 103 bytes.
+    fs.writeFileSync(path.join(home, "housekeeping"), "marked done by the test harness\n");
+    // Claude network turns: the stub Claude's model endpoint, which the turn's proxy serves from this
+    // tiny server (RELAY_DEV_MODEL_STUB, set below), so that its model request needs no network.
+    modelStub = net.createServer((c) => {
+      c.on("error", () => {});
+      c.once("data", () => c.end("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"));
     });
-    await new Promise<void>((r) => server.listen(socket, r));
-    servers.push(server);
-    return { env: { CLAUDE_CODE_MESSAGING_SOCKET: socket, CLAUDE_CODE_MESSAGING_TOKEN: `token-${inboxes}` }, posts: () => posts };
-  };
-  return {
-    home, repo, env,
-    clipboard: () => ({
-      held: fs.readFileSync(clipFile, "utf8"),
-      copies: fs.existsSync(clipLog) ? fs.readFileSync(clipLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string) : [],
-      failCopies: (fail: boolean) => { if (fail) fs.writeFileSync(clipFail, ""); else fs.rmSync(clipFail, { force: true }); },
-    }),
-    call: root.call,
-    instance,
-    log,
-    starts: () => log().filter((r) => r.event === "start"),
-    ends: () => log().filter((r) => r.event === "end"),
-    environmentSocket,
-    sql,
-    childOf: async (nodeId, policy = {}) => {
-      await until(() => {
-        const pid = sql("SELECT worker_pid FROM nodes WHERE id = ?", nodeId)[0]?.worker_pid;
-        return !(pid > 0 && alive(pid));
-      }, undefined, `the worker of ${nodeId} to be gone`);
+    await new Promise<void>((r) => modelStub!.listen(0, "127.0.0.1", r));
+    modelStub.unref();
+    fs.mkdirSync(path.join(home, "dev"), { recursive: true });
+    fs.writeFileSync(path.join(home, "dev", "claude-model-stub.json"), JSON.stringify({ host: "model.relay-test.invalid", port: (modelStub.address() as net.AddressInfo).port }));
+    cliTmp = fs.realpathSync(fs.mkdtempSync("/tmp/rh-"));
+
+    const env: Record<string, string> = {};
+    // Nothing of the session running the tests: relay reads its host from these (and would post to its
+    // inbox), and an endpoint it set (the Claude desktop app sets one for the MCP servers it starts)
+    // would send agents elsewhere, and relay rightly refuses to pass it on (tests that need one set it
+    // through extraEnv).
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("RELAY_") && !hostVar(k) && !HOME_VARS.includes(k)) env[k] = v;
+    // Stand-ins for pbcopy and pbpaste, under the system temp directory as testSystemTools requires:
+    // relay's room open puts a prompt on the clipboard, and no test may touch the person's own.
+    clipDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relay-clip-")));
+    const clipFile = path.join(clipDir, "clipboard"), clipLog = path.join(clipDir, "copies.jsonl"), clipFail = path.join(clipDir, "fail");
+    fs.writeFileSync(clipFile, "");
+    fs.writeFileSync(path.join(clipDir, "pbcopy"), `#!/bin/sh\n[ -e "${clipFail}" ] && exit 1\ncat > "${clipFile}"\n/usr/bin/python3 -c 'import json,sys; print(json.dumps(open(sys.argv[1]).read()))' "${clipFile}" >> "${clipLog}"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(clipDir, "pbpaste"), `#!/bin/sh\ncat "${clipFile}"\n`, { mode: 0o755 });
+    Object.assign(env, { HOME: userHome, STUB_TEMP_ROOT: fs.realpathSync(os.tmpdir()), RELAY_TEST_SYSTEM_TOOLS: clipDir }, extraEnv, { RELAY_HOME: home, RELAY_DEV_MODEL_STUB: "1", STUB_DIR: stub, STUB_SCENARIO: path.join(tmp, "scenario.json") });
+    scratchEnv(env);
+
+    const connect = async (o: InstanceOpts) => {
+      // Instance-specific stub controls need the same explicit fixture passes as extraEnv. Never
+      // pass arbitrary instance variables: endpoint and credential tests must keep real guards.
+      const controls = Object.keys(o.env ?? {}).filter((name) => name.startsWith("STUB_"));
+      if (controls.length) {
+        const file = path.join(home, "config.json"), cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+        cfg.child_env ??= {};
+        cfg.child_env.pass = [...new Set([...(cfg.child_env.pass ?? []), ...controls])];
+        fs.writeFileSync(file, JSON.stringify(cfg));
+      }
+      // With `elicit`, the client behaves like a host that can put relay's questions to the user.
+      const client = new Client(o.clientInfo ?? { name: o.args?.includes("--host") ? (o.args[o.args.indexOf("--host") + 1] === "claude" ? "claude-code" : "codex-mcp-client") : "test", version: "0" }, { capabilities: { ...(o.elicit ? { elicitation: {} } : {}), ...(o.desktopUi ? { extensions: { "io.modelcontextprotocol/ui": {} } } : {}) } });
+      if (o.elicit) {
+        // Withdrawn questions are tracked here: the SDK's client ignores a cancellation of request id 0, the first a server sends.
+        const open = new Map<string | number, AbortController>();
+        client.setNotificationHandler(CancelledNotificationSchema, (n) => open.get(n.params.requestId!)?.abort());
+        client.setRequestHandler(ElicitRequestSchema, async (req, extra) => {
+          const ctl = new AbortController();
+          open.set(extra.requestId, ctl);
+          try {
+            return (await o.elicit!(req.params.message, ctl.signal, req.params as Rec)) as never;
+          } finally {
+            open.delete(extra.requestId);
+          }
+        });
+      }
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [o.cli ?? CLI, "mcp", ...(o.args ?? [])], env: scratchEnv({ ...env, ...(o.env ?? {}) }), cwd: o.cwd ?? repo }));
+      clients.push(client);
+      const call = async (tool: string, args: Record<string, unknown> = {}, opts: CallOpts = {}) => {
+        const { meta, ...request } = opts;
+        const res = (await client.callTool({ name: tool, arguments: args, ...(meta ? { _meta: meta } : {}) }, undefined, { timeout: 120000, ...request })) as Rec;
+        if (res.isError) return { tool_error: res.content[0].text } as Rec;
+        return JSON.parse(res.content[0].text) as Rec;
+      };
+      const tools = async () => (await client.listTools()).tools.map((t) => t.name).sort();
+      return { call, tools, toolDefinitions: async () => (await client.listTools()).tools, close: () => client.close() };
+    };
+    const sql = (query: string, ...params: unknown[]) => {
       const d = new DatabaseSync(path.join(home, "relay.db"));
       d.exec("PRAGMA busy_timeout = 10000;");
-      const node = d.prepare("SELECT run_id, depth, params_json FROM nodes WHERE id = ?").get(nodeId) as Rec;
-      const turnId = Number(d.prepare("INSERT INTO turns (node_id, source, body, access, status, created_at, grant_json) VALUES (?, 'test', '', ?, ?, ?, ?)")
-        .run(nodeId, policy.access ?? "write", policy.running === false ? "done" : "running", Date.now(), JSON.stringify(JSON.parse(node.params_json).grant ?? {})).lastInsertRowid);
-      // A turn in progress means a session in progress.
-      if (policy.running !== false) d.prepare("UPDATE nodes SET status = 'running', ended_at = NULL WHERE id = ?").run(nodeId);
-      d.close();
-      const file = path.join(home, `ctx-${nodeId}-${turnId}.json`);
-      fs.writeFileSync(file, JSON.stringify({
-        run_id: node.run_id, node_id: nodeId, depth: node.depth, turn_id: turnId,
-        access: policy.access ?? "write", may_delegate: policy.may_delegate ?? true, may_ask: policy.may_ask ?? false,
-      }));
-      const socket = environmentSocket(nodeId);
-      return { args: ["--context", file], env: { RELAY_RUN_ID: node.run_id, RELAY_NODE_ID: nodeId, RELAY_DEPTH: String(node.depth), RELAY_INJECTED: "1", ...(socket ? { RELAY_ENV_SOCKET: socket } : {}) }, turnId };
-    },
-    cli: (...args) => spawnSync(process.execPath, [CLI, ...args], { env: { ...env, TMPDIR: extraEnv.TMPDIR ?? cliTmp }, cwd: repo, encoding: "utf8" }).stdout,
-    cliEnv: (extra, ...args) => spawnSync(process.execPath, [CLI, ...args], { env: { ...env, TMPDIR: extraEnv.TMPDIR ?? cliTmp, ...extra }, cwd: repo, encoding: "utf8" }).stdout,
-    mark: (name) => fs.writeFileSync(path.join(stub, `mark-${name}`), String(Date.now())),
-    marked: (name) => fs.existsSync(path.join(stub, `mark-${name}`)),
-    inbox,
-    close: async () => {
-      for (const c of clients) await c.close().catch(() => {});
-      fs.rmSync(clipDir, { recursive: true, force: true });
-      for (const s of servers) s.close();
-      modelStub.close();
-      // Leave nothing running if a test failed part-way.
       try {
-        const d = new DatabaseSync(path.join(home, "relay.db"));
-        d.exec("PRAGMA busy_timeout = 10000;");
-        const rows = d.prepare("SELECT worker_pid, agent_pgid FROM nodes").all() as Rec[];
+        return d.prepare(query).all(...(params as never[])) as Rec[];
+      } finally {
         d.close();
-        for (const r of rows) {
-          if (r.agent_pgid) killGroup(r.agent_pgid);
-          if (r.worker_pid > 0) try { process.kill(r.worker_pid, "SIGKILL"); } catch {}
+      }
+    };
+
+    /**
+     * A root session whose host is chosen per call. Relay refuses to reach anything from a root
+     * session whose host it cannot tell, and refuses a target of the caller's own family, so the
+     * tests' sessions declare a host, as an installed relay does. One session per host is opened as
+     * needed: a call naming a target goes to a host of another family; a call naming existing items
+     * goes to the session whose run they are in; anything else goes to the host used last.
+     */
+    const routed = async (o: InstanceOpts) => {
+      const sessions = new Map<Target, Awaited<ReturnType<typeof connect>>>();
+      const runHost = new Map<string, Target>();
+      let last: Target = hostFor(STUB_TARGETS[0]);
+      const session = async (host: Target) => {
+        if (!sessions.has(host)) sessions.set(host, await connect({ ...o, args: [...(o.args ?? []), "--host", host] }));
+        return sessions.get(host)!;
+      };
+      /** The run an item is in, and the target of the agent it concerns. */
+      const whereIs = (id: string): { run?: string; target?: string } => {
+        try {
+          if (id.startsWith("run_")) return { run: id };
+          const row = sql("SELECT run_id, target FROM nodes WHERE id = ?", id)[0]
+            ?? sql("SELECT r.run_id, n.target FROM requests r JOIN nodes n ON n.id = r.node_id WHERE r.id = ?", id)[0];
+          return { run: row?.run_id, target: row?.target ?? undefined };
+        } catch {
+          return {}; // No registry yet.
         }
-      } catch {}
-      killOrphans(stub);
-      removeTestNativeTempAlias(userHome, extraEnv.STUB_LINK_PARENT);
-      fs.rmSync(tmp, { recursive: true, force: true });
-      fs.rmSync(userHome, { recursive: true, force: true });
-      fs.rmSync(cliTmp, { recursive: true, force: true });
-    },
-  };
+      };
+      const ids = (v: unknown, out: string[] = []): string[] => {
+        if (typeof v === "string" && /^(run|[jtpdrq])_[0-9a-f]{8}$/.test(v)) out.push(v);
+        else if (v && typeof v === "object") for (const x of Object.values(v)) ids(x, out);
+        return out;
+      };
+      const call = async (tool: string, args: Record<string, unknown> = {}, opts: CallOpts = {}) => {
+        const named = ["thread_id", "job_id", "id", "discussion_id", "review_id", "with", "request_id"].map((k) => args[k]).filter((v): v is string => typeof v === "string");
+        // The session whose run it is; for a run no session of this instance has used yet, a host that may reach its agent.
+        const found = named.map(whereIs);
+        const owner = found.map((f) => (f.run ? runHost.get(f.run) : undefined)).find(Boolean)
+          ?? found.map((f) => (f.target && STUB_TARGETS.includes(f.target as Target) ? hostFor(f.target) : undefined)).find(Boolean);
+        // review's target is what to review; its agent is the reviewer.
+        const wanted = (tool === "review" ? args.reviewer : args.target) as string | undefined;
+        const host = owner ?? (wanted && STUB_TARGETS.includes(wanted as Target) ? hostFor(wanted) : last);
+        last = host;
+        const res = await (await session(host)).call(tool, args, opts);
+        for (const id of ids(res)) {
+          const run = whereIs(id).run;
+          if (run && !runHost.has(run)) runHost.set(run, host);
+        }
+        return res;
+      };
+      return {
+        call,
+        tools: async () => (await session(last)).tools(),
+        toolDefinitions: async () => (await session(last)).toolDefinitions(),
+        close: async () => {
+          for (const s of sessions.values()) await s.close();
+        },
+      };
+    };
+    const instance = (o: InstanceOpts) => {
+      // childOf is asynchronous: given its promise, the instance would quietly be a root session.
+      if (typeof (o as { then?: unknown }).then === "function") throw new Error("instance() was given a promise: await childOf first");
+      return o.host === null ? connect(o) : o.args?.includes("--context") || o.args?.includes("--host") ? connect(o) : routed(o);
+    };
+    const root = await routed({});
+
+    const log = () => fs.readFileSync(path.join(stub, "log.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Rec);
+    const environmentSocket = (nodeId: string): string | undefined => {
+      const node = sql("SELECT run_id FROM nodes WHERE id = ?", nodeId)[0];
+      const file = path.join(home, "runs", node.run_id, "nodes", nodeId, "claude-mcp.json");
+      const claudeArgs: string[] = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")).mcpServers?.relay?.args ?? [] : [];
+      // Codex's launcher is in its actual -c flags, rather than a file. Both use env -i.
+      const codexArgs: string[] | undefined = log().filter((r) => r.event === "start").flatMap((r) => r.argv ?? [])
+        .filter((arg: string) => arg.startsWith("mcp_servers.relay.args="))
+        .map((arg: string) => JSON.parse(arg.slice("mcp_servers.relay.args=".length)))
+        .findLast((args: string[]) => args.includes(`RELAY_NODE_ID=${nodeId}`));
+      const args = codexArgs ?? claudeArgs;
+      return args.find((arg) => arg.startsWith("RELAY_ENV_SOCKET="))?.slice("RELAY_ENV_SOCKET=".length);
+    };
+    const servers: net.Server[] = [];
+    const inboxSockets = new Set<net.Socket>();
+    let inboxes = 0;
+    const inbox = async () => {
+      const socket = path.join(tmp, `inbox-${++inboxes}.sock`);
+      const posts: { token?: string; text: string }[] = [];
+      const server = net.createServer((c) => {
+        inboxSockets.add(c);
+        c.on("close", () => inboxSockets.delete(c));
+        let buf = "";
+        c.on("data", (d) => (buf += d.toString("utf8")));
+        c.on("end", () => {
+          const lines = buf.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Rec);
+          posts.push({ token: lines.find((l) => l.type === "auth")?.token, text: lines.find((l) => l.type === "user")?.message?.content });
+        });
+      });
+      await new Promise<void>((r) => server.listen(socket, r));
+      server.unref();
+      servers.push(server);
+      return { env: { CLAUDE_CODE_MESSAGING_SOCKET: socket, CLAUDE_CODE_MESSAGING_TOKEN: `token-${inboxes}` }, posts: () => posts };
+    };
+    const finalClipDir = clipDir;
+    const finalModelStub = modelStub;
+    const finalCliTmp = cliTmp;
+    return {
+      home, repo, env,
+      clipboard: () => ({
+        held: fs.readFileSync(clipFile, "utf8"),
+        copies: fs.existsSync(clipLog) ? fs.readFileSync(clipLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string) : [],
+        failCopies: (fail: boolean) => { if (fail) fs.writeFileSync(clipFail, ""); else fs.rmSync(clipFail, { force: true }); },
+      }),
+      call: root.call,
+      instance,
+      log,
+      starts: () => log().filter((r) => r.event === "start"),
+      ends: () => log().filter((r) => r.event === "end"),
+      environmentSocket,
+      sql,
+      childOf: async (nodeId, policy = {}) => {
+        await until(() => {
+          const pid = sql("SELECT worker_pid FROM nodes WHERE id = ?", nodeId)[0]?.worker_pid;
+          return !(pid > 0 && alive(pid));
+        }, undefined, `the worker of ${nodeId} to be gone`);
+        const d = new DatabaseSync(path.join(home, "relay.db"));
+        let node: Rec;
+        let turnId: number;
+        try {
+          d.exec("PRAGMA busy_timeout = 10000;");
+          node = d.prepare("SELECT run_id, depth, params_json FROM nodes WHERE id = ?").get(nodeId) as Rec;
+          turnId = Number(d.prepare("INSERT INTO turns (node_id, source, body, access, status, created_at, grant_json) VALUES (?, 'test', '', ?, ?, ?, ?)")
+            .run(nodeId, policy.access ?? "write", policy.running === false ? "done" : "running", Date.now(), JSON.stringify(JSON.parse(node.params_json).grant ?? {})).lastInsertRowid);
+          // A turn in progress means a session in progress.
+          if (policy.running !== false) d.prepare("UPDATE nodes SET status = 'running', ended_at = NULL WHERE id = ?").run(nodeId);
+        } finally {
+          d.close();
+        }
+        const file = path.join(home, `ctx-${nodeId}-${turnId}.json`);
+        fs.writeFileSync(file, JSON.stringify({
+          run_id: node.run_id, node_id: nodeId, depth: node.depth, turn_id: turnId,
+          access: policy.access ?? "write", may_delegate: policy.may_delegate ?? true, may_ask: policy.may_ask ?? false,
+        }));
+        const socket = environmentSocket(nodeId);
+        return { args: ["--context", file], env: { RELAY_RUN_ID: node.run_id, RELAY_NODE_ID: nodeId, RELAY_DEPTH: String(node.depth), RELAY_INJECTED: "1", ...(socket ? { RELAY_ENV_SOCKET: socket } : {}) }, turnId };
+      },
+      cli: (...args) => spawnSync(process.execPath, [CLI, ...args], { env: { ...env, TMPDIR: extraEnv.TMPDIR ?? finalCliTmp }, cwd: repo, encoding: "utf8" }).stdout,
+      cliEnv: (extra, ...args) => spawnSync(process.execPath, [CLI, ...args], { env: { ...env, TMPDIR: extraEnv.TMPDIR ?? finalCliTmp, ...extra }, cwd: repo, encoding: "utf8" }).stdout,
+      mark: (name) => fs.writeFileSync(path.join(stub, `mark-${name}`), String(Date.now())),
+      marked: (name) => fs.existsSync(path.join(stub, `mark-${name}`)),
+      inbox,
+      close: async () => {
+        for (const c of clients) await c.close().catch(() => {});
+        fs.rmSync(finalClipDir, { recursive: true, force: true });
+        for (const sock of inboxSockets) sock.destroy();
+        for (const s of servers) s.close();
+        finalModelStub.close();
+        // Leave nothing running if a test failed part-way.
+        try {
+          const d = new DatabaseSync(path.join(home, "relay.db"));
+          try {
+            d.exec("PRAGMA busy_timeout = 10000;");
+            const rows = d.prepare("SELECT worker_pid, agent_pgid FROM nodes").all() as Rec[];
+            for (const r of rows) {
+              if (r.agent_pgid) killGroup(r.agent_pgid);
+              if (r.worker_pid > 0) try { process.kill(r.worker_pid, "SIGKILL"); } catch {}
+            }
+          } finally {
+            d.close();
+          }
+        } catch {}
+        killOrphans(stub);
+        removeTestNativeTempAlias(userHome, extraEnv.STUB_LINK_PARENT);
+        if (tmpIsNonTemp) removeNonTempScratch(tmp);
+        else fs.rmSync(tmp, { recursive: true, force: true });
+        removeNonTempScratch(userHome);
+        fs.rmSync(finalCliTmp, { recursive: true, force: true });
+      },
+    };
+  } catch (err) {
+    for (const c of clients) await c.close().catch(() => {});
+    modelStub?.close();
+    if (clipDir) fs.rmSync(clipDir, { recursive: true, force: true });
+    if (cliTmp) fs.rmSync(cliTmp, { recursive: true, force: true });
+    removeTestNativeTempAlias(userHome, extraEnv.STUB_LINK_PARENT);
+    if (tmpIsNonTemp) removeNonTempScratch(tmp);
+    else fs.rmSync(tmp, { recursive: true, force: true });
+    removeNonTempScratch(userHome);
+    throw err;
+  }
 }

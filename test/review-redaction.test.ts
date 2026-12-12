@@ -1,3 +1,4 @@
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -6,7 +7,6 @@ import path from "node:path";
 import test from "node:test";
 import { openAgentLog } from "../dist/backends/types.js";
 import { diagnosticTail, redactOwnReview } from "../dist/core/redact.js";
-import "./helpers.ts";
 
 test("review redaction: ACP updates and permission requests identify submissions by rawInput shape", () => {
   const args = { review_id: "r_probe", own_review: "ACP-SECRET", keep: "unrelated" };

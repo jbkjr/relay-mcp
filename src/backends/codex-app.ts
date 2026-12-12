@@ -20,7 +20,7 @@ import { BROKER_SERVER_NAME } from "../confine/broker-names.js";
 import { assertOverlayLaunch, markOverlayLaunched } from "../core/restart-overlay.js";
 import { canaryProblem, CANARY_SCRIPT, codexRuleFolders, networkRuleFiles, openCanaryTargets, ownPublicAddress, type CodexNetworkMode } from "./codex-network.js";
 
-type Msg = { id?: number | string; method?: string; params?: Record<string, any>; result?: any; error?: { message?: string } };
+type Msg = { id?: number | string; method?: string; params?: Record<string, any>; result?: any; error?: { code?: number; message?: string } };
 
 /** Streaming deltas are not needed; the completed items carry the same text. */
 const OPT_OUT = [
@@ -510,6 +510,7 @@ export async function featuresProblem(rpc: Pick<Rpc, "request">, expect: Pick<Ex
       cursor = typeof r?.nextCursor === "string" && r.nextCursor ? r.nextCursor : null;
       if (!cursor) break;
     }
+    if (cursor) return "relay could not read the features Codex runs with (experimentalFeature/list gave more than 50 pages)";
   } catch (err) {
     return `relay could not read the features Codex runs with (experimentalFeature/list: ${(err as Error).message})`;
   }
@@ -644,7 +645,13 @@ export async function codexNetworkPreflight(o: {
     clearTimeout(timer);
     if (onAbort) o.signal?.removeEventListener("abort", onAbort);
     rpc.child.stdin!.end();
-    if (!await drainGroup(rpc.pid)) process.stderr.write(`relay could not clean up Codex network preflight: cleanup refused for process group ${rpc.pid}\n`);
+    rpc.child.stdout?.destroy();
+    rpc.child.stderr?.destroy();
+    if (!await drainGroup(rpc.pid)) {
+      rpc.disconnect();
+      rpc.child.unref();
+      process.stderr.write(`relay could not clean up Codex network preflight: cleanup refused for process group ${rpc.pid}\n`);
+    }
   }
 }
 
@@ -732,9 +739,9 @@ async function readCatalog(rpc: Pick<Rpc, "request">): Promise<CatalogModel[]> {
  * A stale cache, revoked access or unavailable discovery downgrades to standard, never a model
  * eligibility rejection from Codex. The catalog cannot enable what the person did not enable.
  */
-async function daybreakSkip(rpc: Pick<Rpc, "request">, model: string | undefined): Promise<string | null> {
+async function daybreakSkip(rpc: Pick<Rpc, "request">, model: string | undefined, cached?: CatalogModel[]): Promise<string | null> {
   try {
-    const matches = (await readCatalog(rpc)).filter((m) => (m.model ?? m.id) === model);
+    const matches = (cached ?? await readCatalog(rpc)).filter((m) => (m.model ?? m.id) === model);
     if (model && matches.length === 1 && matches[0].availableAccessPrograms?.cyber?.includes("daybreakBlue")) return null;
   } catch { /* An unavailable catalog also runs standard. */ }
   return `Daybreak was requested, but Codex's current catalog does not confirm daybreak_blue for ${JSON.stringify(model ?? "unknown model")}; this turn runs without Daybreak.`;
@@ -952,8 +959,7 @@ export async function skillsProblem(rpc: Pick<Rpc, "request">, cwd: string, skil
   if (unnamed.length) return refuse(`it would load skills from relay's package other than the ones relay gave it, each by its own name at <package>/<name>/SKILL.md: ${unnamed.join(", ")}`);
   const missing = skills.names.filter((n) => !given.has(n));
   if (missing.length) {
-    const errors = (entry.errors ?? []).filter((e) => mine !== null && typeof e?.path === "string" && inside(e.path, mine)).map((e) => String(e.message));
-    return refuse(`it did not load the skills relay gave it (${missing.join(", ")})${errors.length ? `: ${errors.join("; ")}` : ""}`);
+    return refuse(`it did not load the skills relay gave it (${missing.join(", ")})`);
   }
   return null;
 }
@@ -987,7 +993,13 @@ export async function archiveCodexThread(o: { bin: string; args: string[]; cwd: 
   } finally {
     clearTimeout(timer);
     rpc.child.stdin!.end();
-    if (!await drainGroup(rpc.pid)) process.stderr.write(`relay could not clean up Codex thread archive: cleanup refused for process group ${rpc.pid}\n`);
+    rpc.child.stdout?.destroy();
+    rpc.child.stderr?.destroy();
+    if (!await drainGroup(rpc.pid)) {
+      rpc.disconnect();
+      rpc.child.unref();
+      process.stderr.write(`relay could not clean up Codex thread archive: cleanup refused for process group ${rpc.pid}\n`);
+    }
   }
 }
 
@@ -1073,7 +1085,13 @@ export async function codexPreflight(o: {
     clearTimeout(timer);
     if (onAbort) o.signal?.removeEventListener("abort", onAbort);
     rpc.child.stdin!.end();
-    if (!await drainGroup(rpc.pid)) process.stderr.write(`relay could not clean up Codex configuration check: cleanup refused for process group ${rpc.pid}\n`);
+    rpc.child.stdout?.destroy();
+    rpc.child.stderr?.destroy();
+    if (!await drainGroup(rpc.pid)) {
+      rpc.disconnect();
+      rpc.child.unref();
+      process.stderr.write(`relay could not clean up Codex configuration check: cleanup refused for process group ${rpc.pid}\n`);
+    }
   }
 }
 
@@ -1196,7 +1214,7 @@ export function startCodexAppTurn(spec: TurnSpec, flags: { off: string[]; c: str
     } else if (m.method === "mcpServer/elicitation/request") {
       return rpc.send({ id: m.id, result: { action: "decline" } });
     } else {
-      return rpc.send({ id: m.id, error: { message: `relay does not handle ${m.method}` } as never });
+      return rpc.send({ id: m.id, error: { code: -32601, message: `relay does not handle ${m.method}` } });
     }
     // Anything going wrong while asking counts as a refusal.
     let decision = "decline";
@@ -1362,16 +1380,18 @@ export function startCodexAppTurn(spec: TurnSpec, flags: { off: string[]; c: str
     const unsafe = stage2 ? await stage2.readback(rpc, eff) : null;
     if (unsafe) return finish({ status: "failed", error: unsafe });
     // The features relay set and, for a proxied turn, Codex's own run of the sandbox check on this
-    // very server. The preflight found them so (codex.ts chooseNetwork); a mismatch now means the
-    // configuration changed since, and the turn is refused rather than given less.
-    const unproved = await proxiedProblem(rpc, { cwd: spec.cwd, expect: flags.expect, env, layers: read.layers });
+    // very server. Stage 2 already verified the full feature list in stage2.readback and uses no native proxy.
+    const unproved = stage2 ? null : await proxiedProblem(rpc, { cwd: spec.cwd, expect: flags.expect, env, layers: read.layers });
     if (unproved) return finish({ status: "failed", error: `relay will not start a Codex agent, because ${unproved}.` });
     if (flags.expect.endpointOverride && configProblem(eff, { ...flags.expect, endpointOverride: false })) spec.onWaived?.("codex_endpoint_override");
     // Released names Codex's own shell_environment_policy keeps from its commands: said, never overridden.
     const policyNote = codexShellPolicyNote(eff?.shell_environment_policy, flags.released ?? []);
     if (policyNote) spec.onNote?.(policyNote);
+    const needSpeedCatalog = Boolean(flags.expect.speed && flags.expect.speed.name !== "standard");
+    let catalog: CatalogModel[] | undefined;
     if (flags.expect.daybreak) {
-      const note = await daybreakSkip(rpc, spec.model);
+      try { catalog = await readCatalog(rpc); } catch { /* daybreakSkip handles missing catalog */ }
+      const note = await daybreakSkip(rpc, spec.model, catalog);
       if (note) skipDaybreak(flags, spec.onNote, note);
     }
     if (spec.sessionId) await unarchiveThread(rpc, spec.sessionId);
@@ -1382,7 +1402,7 @@ export function startCodexAppTurn(spec: TurnSpec, flags: { off: string[]; c: str
     }
     // A faster speed only where the account's catalog offers it for the model that would run, before
     // any thread runs: the one asked for, else a continued thread's own, else Codex's configured one.
-    const catalog = flags.expect.speed && flags.expect.speed.name !== "standard" ? await readCatalog(rpc) : undefined;
+    if (needSpeedCatalog && !catalog) catalog = await readCatalog(rpc);
     const checked = spec.model ?? (await continuedModel(rpc, flags.expect, spec.sessionId)) ?? (typeof eff?.model === "string" ? eff.model : undefined);
     const unoffered = await catalogProblem(rpc, flags.expect, checked, { catalog, continues: Boolean(spec.sessionId) });
     if (unoffered) return finish({ status: "failed", error: unoffered });

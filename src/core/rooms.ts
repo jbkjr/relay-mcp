@@ -66,19 +66,34 @@ function expiry(r: R.RoomRow): number {
   return Math.min(r.expires_at, pending ?? Infinity);
 }
 
+/** Terminal reads must see the same ending as a sweep, even when no worker is running.
+ * Project it without writing so a follower can see the revision change and stop. */
+function roomAsOf(r: R.RoomRow, at: number): R.RoomRow {
+  if (r.state === "ended") return r;
+  const until = expiry(r);
+  return until > at ? r : {
+    ...r, state: "ended", ended_at: until, ending_json: JSON.stringify(noAgreement("expired")), revision: r.revision + 1,
+  };
+}
+
 function refresh(r: R.RoomRow, at: number): R.RoomRow {
-  // Expiry is independent of access; record its actual boundary, not the later sweep time.
-  if (r.state !== "ended" && expiry(r) <= at) end(r, noAgreement("expired"), expiry(r));
-  r = room(r.id)!;
-  if (r.state !== "ended") for (const m of seats(r.id)) {
+  if (r.state === "ended") return r;
+  const until = expiry(r);
+  if (until <= at) {
+    end(r, noAgreement("expired"), until);
+    return room(r.id)!;
+  }
+  let detached = false;
+  for (const m of seats(r.id)) {
     if (m.owner_kind === "dedicated" && m.owner_hash && liveness(m.pid, m.pid_start) === "dead") {
       db().prepare("DELETE FROM room_bindings WHERE room_id = ? AND member_id = ?").run(r.id, m.id);
       db().prepare(`UPDATE room_members SET owner_hash = NULL, owner_kind = NULL, pid = NULL, pid_start = NULL,
         wait_pid = NULL, wait_start = NULL, wait_nonce = NULL WHERE room_id = ? AND id = ?`).run(r.id, m.id);
       db().prepare("UPDATE rooms SET state = 'waiting', revision = revision + 1 WHERE id = ?").run(r.id);
+      detached = true;
     }
   }
-  return room(r.id)!;
+  return detached ? room(r.id)! : r;
 }
 
 function sweep(options: R.RoomSweepOptions): R.RoomSweepResult {
@@ -607,8 +622,9 @@ export function roomReseat(roomId: R.RoomId, memberId: R.RoomMemberId, expectedG
 }
 
 export function roomList(): R.RoomListEntry[] {
+  const at = now();
   return reading(() => db().prepare("SELECT * FROM rooms ORDER BY created_at,id").all().map((row) => {
-    const r = row as unknown as R.RoomRow;
+    const r = roomAsOf(row as unknown as R.RoomRow, at);
     return { room_id: r.id, origin: r.origin, state: r.state, created_at: iso(r.created_at), expires_at: iso(r.expires_at), seats: seats(r.id).map((m) => ({ member_id: m.id, label: label(m), host: m.joined_sender_json ? JSON.parse(m.joined_sender_json).host : null })) };
   }));
 }
@@ -625,7 +641,8 @@ function reading<T>(fn: () => T): T {
 
 export function roomPrint(roomId: R.RoomId): R.RoomTerminalTranscript | R.RoomUnavailable {
   return reading(() => {
-    const r = room(roomId); if (!r) return unavailable();
+    const found = room(roomId); if (!found) return unavailable();
+    const r = roomAsOf(found, now());
     const members = seats(roomId);
     return {
       room_id: r.id, origin: r.origin, purpose: r.purpose, state: r.state, created_at: iso(r.created_at), expires_at: iso(r.expires_at), ended_at: r.ended_at === null ? null : iso(r.ended_at),

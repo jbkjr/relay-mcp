@@ -70,9 +70,10 @@ function turnRecord(node: NodeRow, turn: TurnRow, o: TurnOutcome, cfg: RelayConf
     finalPath = problem ? null : at;
   }
   const unkept = finalPath === null;
-  let result: Json;
   const hasOwnOutcome = node.kind === "job" || node.kind === "thread";
   const discussionTurn = hasOwnOutcome && turn.source.startsWith("discussion:");
+  const error = o.status === "ok" ? null : (o.error ?? o.status);
+  let result: Json;
   if (node.kind === "job") {
     const cap = 6000;
     result = {
@@ -93,7 +94,7 @@ function turnRecord(node: NodeRow, turn: TurnRow, o: TurnOutcome, cfg: RelayConf
   if (notes?.length) result = { ...result, notes };
   if (o.denials?.length) result = { ...result, blocked: o.denials };
   if (o.refusal) result = { ...result, outcome: "refused", refusal: o.refusal, unfinished: true, note: refusalNote(o.refusal), ...(node.worktree ? { worktree: node.worktree } : {}) };
-  return { discussionTurn, result, error: o.status === "ok" ? null : (o.error ?? o.status) };
+  return { discussionTurn, result, error };
 }
 
 /** Records what a turn produced (turnRecord) as the node's result and, for a job or thread, its own outcome; nothing for a discussion's turn. */

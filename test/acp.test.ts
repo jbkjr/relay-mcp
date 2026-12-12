@@ -4,6 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { adoptRun, alive, harness, terminalApprove, INTERACTIVE_CLAUDE, nonTempScratch, removeNonTempScratch, scratchOnly, task, until, type Harness, type Rec, type Rule } from "./helpers.ts";
 import { awaitConfined, callPaths, genericApproval, mergeToolCall, permissionOptions, permissionOutcome } from "../dist/backends/acp.js";
 import { ConfinementRefused, prepareLaunch } from "../dist/confine/index.js";
 import { sandboxed, SANDBOX_EXEC } from "../dist/confine/seatbelt.js";
@@ -11,7 +12,6 @@ import { setBoundaryProbeForTests, type BoundaryProbe } from "../dist/confine/tu
 import { selectEnvironment } from "../dist/core/env-policy.js";
 import type { TurnSpec } from "../dist/backends/types.js";
 import { pathToFileURL } from "node:url";
-import { adoptRun, alive, harness, terminalApprove, INTERACTIVE_CLAUDE, nonTempScratch, scratchOnly, task, until, type Harness, type Rec, type Rule } from "./helpers.ts";
 
 /**
  * The real per-turn boundary probes: a scratch guard through the setter in this process and a
@@ -1053,7 +1053,7 @@ onMac("acp: Copilot's path checks reach the root as approvals; allowing one leav
     await host.close();
     await h.close();
     fs.rmSync(outside, { recursive: true, force: true });
-    fs.rmSync(worktreesRoot, { recursive: true, force: true });
+    removeNonTempScratch(worktreesRoot);
   }
 });
 

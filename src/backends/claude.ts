@@ -31,8 +31,10 @@ import { VERIFIED } from "../targets/verified.js";
 /** Explicit disables, also used by the scratch native-skill probe. See the version evidence below. */
 export const CLAUDE_BUILTIN_PLUGINS = [
   "cc-plugin-agents-md", "cc-plugin-claude-test", "cc-plugin-diff", "cc-plugin-easel",
-  "cc-plugin-mermaid", "cc-plugin-mods-guide", "cc-plugin-plugin-authoring", "cc-plugin-privacy",
-  "cc-plugin-responsive-mode", "cc-plugin-sec-default", "cc-plugin-telemetry", "cc-plugin-tips",
+  "cc-plugin-example-prompts", "cc-plugin-hipaa-default", "cc-plugin-keep-awake", "cc-plugin-mermaid",
+  "cc-plugin-mods-guide", "cc-plugin-plugin-authoring", "cc-plugin-privacy", "cc-plugin-promos",
+  "cc-plugin-responsive-mode", "cc-plugin-sec-default", "cc-plugin-telemetry",
+  "cc-plugin-terminal-progress", "cc-plugin-tips", "cc-plugin-title-mark", "cc-plugin-verbs",
   "cc-plugin-you-should-know", "claude-platform",
 ] as const;
 
@@ -64,9 +66,9 @@ export function claudeSkillIsolation(cwd: string, env: NodeJS.ProcessEnv, versio
   const keep = keepsPrivacyPlugin(version);
   return {
     disableBundledSkills: true,
-    // The built-in registry of the versions in VERIFIED.claudeBuiltinPlugins (targets/verified.ts;
-    // 2.1.303's Tce, 2.1.308's Lpe: the same twelve; 2.1.325's pRe: those twelve, cc-plugin-privacy
-    // and claude-platform, the one name without the cc-plugin- prefix); older versions accept the
+    // Covers the registries in VERIFIED.claudeBuiltinPlugins plus seven names from 2.1.335
+    // (docs/UPGRADING.md). 2.1.303's Tce and 2.1.308's Lpe list the same twelve.
+    // 2.1.325's pRe adds cc-plugin-privacy and claude-platform. Older versions accept the
     // extra false entries. cc-plugin-privacy is a deny-only tool.check hook; it takes its enabled
     // state from trusted settings only, flagSettings (this file) among them, so this false holds
     // unless managed settings enable it. On a version in VERIFIED.claudePrivacyPlugin it is left out
@@ -468,73 +470,76 @@ const claude = {
     // The user's deny rules outrank every allow and ask rule, relay's included.
     const userDeny = prepared.deny;
     // Relay's own deny rules for this turn: the edit tools' side of what the sandbox denies below.
-    const denyRules: string[] = [];
-    // Relay's control directory decides who may do what, and its config and the directories that
-    // decide which API key relay hands a key-only target (core/api-keys.ts keyAuthority) whose
-    // account that target runs on. No job may write there, whatever else it is given: a grant
-    // the session keeps from before relay refused one over them included.
-    const keyDirs = keyAuthority().dirs.flatMap(([, d]) => (fs.existsSync(d) ? [d, fs.realpathSync(d)] : [d]));
-    // And what relay runs outside any sandbox, and its PATH (protected-config.ts relayWriteProtected; review r_0c11d860 X1).
-    const codexPaths = relayCodexProtected(spec.config);
-    const protectedDirs = [...new Set([fs.realpathSync(relayHome()), privateStateRoot(), ...configProtection().paths, ...keyDirs, ...relayWriteProtected().map((x) => x.path), ...codexPaths.homes.map((x) => x.path), ...codexPaths.stores.map((x) => x.path)])];
+    // Keep relay's private state root denied to Edit even in dangerous mode (Claude applies deny rules there too).
     const privatePattern = privateStateRoot().replace(/([*?[\]{}!\\])/g, "\\$1");
-    denyRules.push(`Edit(/${privatePattern})`, `Edit(/${privatePattern}/**)`);
-    // A path git reports for the turn's directory: in a job's worktree with the git directory the
-    // repository records for it (spec.gitEnv), never through the worktree's own `.git` file.
-    const gitPath = (flag: string): string | null => {
-      const r = git(spec.cwd, ["rev-parse", flag], spec.gitEnv);
-      if (!r.ok || !r.out) return null;
-      try {
-        return fs.realpathSync(path.resolve(spec.cwd, r.out));
-      } catch {
-        return null;
-      }
-    };
+    const denyRules: string[] = [`Edit(/${privatePattern})`, `Edit(/${privatePattern}/**)`];
 
     if (dangerous) {
       args.push("--dangerously-skip-permissions");
-    } else if (spec.access === "write") {
-      // Edits are auto-approved inside cwd (the worktree); Bash runs inside the OS sandbox.
-      args.push("--permission-mode", "acceptEdits", "--tools", toolsFor(spec).join(","));
-      if (!ask) args.push("--permission-prompts", "none");
-      // In the worktree itself, its `.git` file (which tells git where the repository is) and relay's
-      // identity directory: nothing in the job's work changes either, and relay reads both.
-      const top = spec.gitEnv?.GIT_WORK_TREE ?? gitPath("--show-toplevel");
-      // And the harness and developer-tool configuration that relay's own sandbox denies at the top
-      // of each writable root (confine/seatbelt.ts HARNESS_CONFIG): here the worktree and each granted
-      // directory, only at their top, as there. Claude Code 2.1.303 protects its own `.claude`
-      // settings, `.mcp.json` and git's internals by itself, but not `.codex`, `.agents`, `.gemini` or
-      // `.aws`, nor `.envrc` from the shell; a job's branch would carry what it planted there into the
-      // person's own agents once merged. On macOS each plain denyWrite path becomes
-      // `(deny file-write* (subpath P))`, which refuses creating a missing P too.
-      const configRoots = [top ?? fs.realpathSync(spec.cwd), ...extra];
-      const guarded = [...new Set([
-        ...(top ? [path.join(top, ".git"), path.join(top, CONTEXT_DIR)] : []),
-        ...configRoots.flatMap((root) => HARNESS_CONFIG.map((name) => path.join(root, name))),
-      ])];
-      sandbox.filesystem = { denyWrite: [...protectedDirs, ...guarded], allowWrite: [prepared.tmpDir, ...extra] };
-      // The sandbox governs the shell; the edit tools follow permission rules ("//" starts an absolute
-      // path; a directory's name is escaped, so a granted one with `[` in it matches only itself).
-      for (const p of guarded) {
-        const escaped = p.replace(/([*?[\]{}!\\])/g, "\\$1");
-        denyRules.push(`Edit(/${escaped})`, `Edit(/${escaped}/**)`);
-      }
-      // The sandbox governs shell writes; --add-dir extends where the edit tools are auto-approved.
-      if (extra.length) args.push("--add-dir", ...extra);
-      settings.sandbox = sandbox;
     } else {
-      // Read-only: the editing tools are absent. Bash runs in the OS sandbox with writes to the
-      // working directory and the repository's git directories denied, so the agent can run tests
-      // and inspect history without changing anything. The web tools are present; whether a given
-      // search or fetch runs is decided by the user's own rules, a network grant, or a request.
-      args.push("--permission-mode", ask ? "manual" : "dontAsk", "--tools", toolsFor(spec).join(","));
-      const deny = new Set([fs.realpathSync(spec.cwd), ...protectedDirs]);
-      for (const flag of ["--show-toplevel", "--git-common-dir", "--git-dir"]) {
-        const p = gitPath(flag);
-        if (p) deny.add(p);
+      // Relay's control directory decides who may do what, and its config and the directories that
+      // decide which API key relay hands a key-only target (core/api-keys.ts keyAuthority) whose
+      // account that target runs on. No job may write there, whatever else it is given: a grant
+      // the session keeps from before relay refused one over them included.
+      const keyDirs = keyAuthority().dirs.flatMap(([, d]) => (fs.existsSync(d) ? [d, fs.realpathSync(d)] : [d]));
+      // And what relay runs outside any sandbox, and its PATH (protected-config.ts relayWriteProtected; review r_0c11d860 X1).
+      const codexPaths = relayCodexProtected(spec.config);
+      const protectedDirs = [...new Set([fs.realpathSync(relayHome()), privateStateRoot(), ...configProtection().paths, ...keyDirs, ...relayWriteProtected().map((x) => x.path), ...codexPaths.homes.map((x) => x.path), ...codexPaths.stores.map((x) => x.path)])];
+      // A path git reports for the turn's directory: in a job's worktree with the git directory the
+      // repository records for it (spec.gitEnv), never through the worktree's own `.git` file.
+      const gitPath = (flag: string): string | null => {
+        const r = git(spec.cwd, ["rev-parse", flag], spec.gitEnv);
+        if (!r.ok || !r.out) return null;
+        try {
+          return fs.realpathSync(path.resolve(spec.cwd, r.out));
+        } catch {
+          return null;
+        }
+      };
+
+      if (spec.access === "write") {
+        // Edits are auto-approved inside cwd (the worktree); Bash runs inside the OS sandbox.
+        args.push("--permission-mode", "acceptEdits", "--tools", toolsFor(spec).join(","));
+        if (!ask) args.push("--permission-prompts", "none");
+        // In the worktree itself, its `.git` file (which tells git where the repository is) and relay's
+        // identity directory: nothing in the job's work changes either, and relay reads both.
+        const top = spec.gitEnv?.GIT_WORK_TREE ?? gitPath("--show-toplevel");
+        // And the harness and developer-tool configuration that relay's own sandbox denies at the top
+        // of each writable root (confine/seatbelt.ts HARNESS_CONFIG): here the worktree and each granted
+        // directory, only at their top, as there. Claude Code 2.1.303 protects its own `.claude`
+        // settings, `.mcp.json` and git's internals by itself, but not `.codex`, `.agents`, `.gemini` or
+        // `.aws`, nor `.envrc` from the shell; a job's branch would carry what it planted there into the
+        // person's own agents once merged. On macOS each plain denyWrite path becomes
+        // `(deny file-write* (subpath P))`, which refuses creating a missing P too.
+        const configRoots = [top ?? fs.realpathSync(spec.cwd), ...extra];
+        const guarded = [...new Set([
+          ...(top ? [path.join(top, ".git"), path.join(top, CONTEXT_DIR)] : []),
+          ...configRoots.flatMap((root) => HARNESS_CONFIG.map((name) => path.join(root, name))),
+        ])];
+        sandbox.filesystem = { denyWrite: [...protectedDirs, ...guarded], allowWrite: [prepared.tmpDir, ...extra] };
+        // The sandbox governs the shell; the edit tools follow permission rules ("//" starts an absolute
+        // path; a directory's name is escaped, so a granted one with `[` in it matches only itself).
+        for (const p of guarded) {
+          const escaped = p.replace(/([*?[\]{}!\\])/g, "\\$1");
+          denyRules.push(`Edit(/${escaped})`, `Edit(/${escaped}/**)`);
+        }
+        // The sandbox governs shell writes; --add-dir extends where the edit tools are auto-approved.
+        if (extra.length) args.push("--add-dir", ...extra);
+        settings.sandbox = sandbox;
+      } else {
+        // Read-only: the editing tools are absent. Bash runs in the OS sandbox with writes to the
+        // working directory and the repository's git directories denied, so the agent can run tests
+        // and inspect history without changing anything. The web tools are present; whether a given
+        // search or fetch runs is decided by the user's own rules, a network grant, or a request.
+        args.push("--permission-mode", ask ? "manual" : "dontAsk", "--tools", toolsFor(spec).join(","));
+        const deny = new Set([fs.realpathSync(spec.cwd), ...protectedDirs]);
+        for (const flag of ["--show-toplevel", "--git-common-dir", "--git-dir"]) {
+          const p = gitPath(flag);
+          if (p) deny.add(p);
+        }
+        sandbox.filesystem = { denyWrite: [...deny], allowWrite: [prepared.tmpDir] };
+        settings.sandbox = sandbox;
       }
-      sandbox.filesystem = { denyWrite: [...deny], allowWrite: [prepared.tmpDir] };
-      settings.sandbox = sandbox;
     }
     if (spec.reviewReadDeny?.length && spec.access === "read" && !dangerous) {
       // Both layers are needed: denyRead restricts Bash's subprocesses; Read deny rules cover
@@ -801,6 +806,7 @@ export const claudeBackend: Backend = {
     const net = await networkProxy(spec, prepared.env);
     const proxy = net?.proxy;
     try {
+      const preProxyEnv = proxy ? { ...prepared.env } : undefined;
       if (proxy) prepared.proxy = { port: proxy.port, token: proxy.token };
       const invocation = claude.invocation(spec, prepared);
       turnPolicy(spec); // Last check, after settings and git discovery, immediately before spawn.
@@ -838,7 +844,7 @@ export const claudeBackend: Backend = {
       };
       // The partial messages' token deltas stay out of the agent log; their message_start is kept.
       const unlogged = (event: Record<string, unknown>) => event.type === "stream_event" && (event.event as { type?: unknown } | undefined)?.type !== "message_start";
-      const handle = streamTurn(spec, { invocation, onEvent, onStderr, unlogged });
+      const handle = streamTurn(spec, { invocation, checkEnv: preProxyEnv, onEvent, onStderr, unlogged });
       return afterTurn(handle, async (result) => (await proxy.close(), result));
     } catch (error) {
       await proxy?.close();

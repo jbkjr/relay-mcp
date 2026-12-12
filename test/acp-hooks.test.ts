@@ -7,11 +7,11 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { hostVar, scratchOnly } from "./helpers.ts";
 import { prepareLaunch } from "../dist/confine/index.js";
 import { SANDBOX_EXEC } from "../dist/confine/seatbelt.js";
 import { setBoundaryProbeForTests, type BoundaryProbe } from "../dist/confine/turn-probe.js";
 import { selectEnvironment } from "../dist/core/env-policy.js";
-import { hostVar, scratchOnly } from "./helpers.ts";
 
 /** The real per-turn boundary probes, stood in as only a test can (see acp.test.ts). */
 const REAL_PROBES: BoundaryProbe = (mechanism, policy, command, args, signal, environment) => prepareLaunch(mechanism, policy, scratchOnly(command, "harness"), args, signal, environment);
@@ -418,5 +418,45 @@ onMac("acp: a profile's promptText is what the harness is prompted with", async 
     assert.equal(records(t.log).find((r) => r.event === "start")?.prompt, "A line in front.\n\ngo");
   } finally {
     fs.rmSync(t.root, { recursive: true, force: true });
+  }
+});
+
+onMac("acp: current_mode_update updates mode configOption precedence, and a non-model config_option_update preserves the pinned model", async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relay-acp-hooks-cfg-")));
+  const bin = path.join(dir, "cfg-agent");
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+const readline = require("node:readline");
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentInfo: { name: "cfg", version: "1.0" }, authMethods: [] } });
+  if (m.method === "session/new") return send({ id: m.id, result: {
+    sessionId: "s1",
+    modes: { currentModeId: "plan" },
+    models: { currentModelId: "gpt-6.1-sol" },
+    configOptions: [
+      { id: "mode", category: "mode", currentValue: "plan" },
+      { id: "thought", category: "thought_level", currentValue: "medium" },
+    ],
+  } });
+  if (m.method === "session/set_mode") {
+    send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "current_mode_update", currentModeId: m.params.modeId } } });
+    return send({ id: m.id, result: {} });
+  }
+  if (m.method === "session/prompt") {
+    // Non-model config_option_update (thought_level only): must NOT clobber current.model or trigger a false model switch.
+    send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", category: "mode", currentValue: "agent" }, { id: "thought", category: "thought_level", currentValue: "high" }] } } });
+    send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } } });
+    return send({ id: m.id, result: { stopReason: "end_turn" } });
+  }
+});
+`, { mode: 0o755 });
+  const res = await turn([], { mode: () => "agent" }, { bin: scratchOnly(bin, "harness"), model: "gpt-6.1-sol", config: { same_family: "refuse" } });
+  try {
+    assert.equal(res.r.status, "ok", `${res.r.error}\n${res.log}`);
+    assert.equal(res.r.finalMessage, "ok");
+  } finally {
+    fs.rmSync(res.root, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

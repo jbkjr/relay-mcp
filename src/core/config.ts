@@ -391,7 +391,7 @@ export const overlapsEntryAnyCase = (p: string, entry: string): boolean => {
 
 /** True when a path is in a directory that both agents' sandboxes leave writable. */
 export function underTemp(p: string): boolean {
-  return [os.tmpdir(), "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"].some((t) => inside(p, t));
+  return [os.tmpdir(), "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"].some((t) => insideAnyCase(p, t));
 }
 
 export function configPath(): string {
@@ -610,7 +610,7 @@ export function loadConfig(warn: (message: string) => void = (message) => proces
     user = validateConfig(raw, file);
   }
   configDeprecations(user).forEach(warn);
-  return withDefaults(user);
+  return withDefaults(user, { checked: true });
 }
 
 /**
@@ -618,9 +618,11 @@ export function loadConfig(warn: (message: string) => void = (message) => proces
  * moved into them. Also used for a run's stored config, which may predate a setting or be in the
  * earlier form.
  */
-export function withDefaults(user: ConfigFile): RelayConfig {
-  const conflicts = configConflicts(user);
-  if (conflicts.length) throw new Error(`relay config is not valid: ${conflicts.map((c) => `${c.path.join(".")}: ${c.message}`).join("; ")}`);
+export function withDefaults(user: ConfigFile, opts: { checked?: boolean } = {}): RelayConfig {
+  if (!opts.checked) {
+    const conflicts = configConflicts(user);
+    if (conflicts.length) throw new Error(`relay config is not valid: ${conflicts.map((c) => `${c.path.join(".")}: ${c.message}`).join("; ")}`);
+  }
   const { bin, default_model, default_effort, targets, notify, ...rest } = user;
   const legacy = { bin, default_model, default_effort };
   const entries = TARGET_IDS.map((id): [Target, TargetConfig] => {

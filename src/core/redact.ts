@@ -53,7 +53,8 @@ export function redactOwnReview(text: string, diagnostic = false): string {
       const value: unknown = JSON.parse(s);
       if ((!diagnostic || echoOnly) && typeof value !== "string" && !argumentField(value) && !permissionRequest(value)) return s;
       const clean = walk(value, depth + 1);
-      return JSON.stringify(clean) === JSON.stringify(value) ? s : JSON.stringify(clean);
+      const out = JSON.stringify(clean);
+      return out === JSON.stringify(value) ? s : out;
     } catch { return null; }
   }
   const clean = structured(text, 0);
@@ -112,11 +113,12 @@ export function diagnosticTail(limit = 2000): { write(text: string): void; text(
   return {
     write(text) {
       pending += text;
-      let end: number;
-      while ((end = pending.indexOf("\n")) !== -1) {
-        tail = (tail + clean(pending.slice(0, end)) + "\n").slice(-limit);
-        pending = pending.slice(end + 1);
+      let from = 0;
+      for (let end = pending.indexOf("\n", from); end !== -1; end = pending.indexOf("\n", from)) {
+        tail = (tail + clean(pending.slice(from, end)) + "\n").slice(-limit);
+        from = end + 1;
       }
+      if (from > 0) pending = pending.slice(from);
     },
     text: () => (tail + clean(pending)).slice(-limit),
   };

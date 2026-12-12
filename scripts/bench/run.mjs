@@ -31,14 +31,24 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import * as L from "./lib.mjs";
+import { bootstrapRatio, rng, summary } from "./stats.mjs";
 import { CELLS, SCENARIOS } from "./scenarios.mjs";
 
 const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 const flag = (name) => args.includes(name);
 const known = new Set(["--runs", "--only", "--json", "--compare", "--current", "--target", "--ab", "--relay", "--diag", "--list", "--merge"]);
-for (const a of args) if (a.startsWith("--") && !known.has(a)) { console.error(`unknown option ${a}`); process.exit(2); }
+function invalid(message) { console.error(message); process.exit(2); }
+for (const a of args) {
+  if (!a.startsWith("--")) continue;
+  if (!known.has(a)) invalid(`unknown option ${a}`);
+  if (!["--list", "--diag"].includes(a) && (!opt(a) || opt(a).startsWith("--"))) invalid(`${a} needs a value`);
+}
+if (flag("--current") && !flag("--compare")) invalid("--current needs --compare <baseline.json>");
 const TARGET = Number(opt("--target") ?? 20);
+if (!Number.isFinite(TARGET) || TARGET < 0 || TARGET > 100) invalid("--target must be a percentage from 0 to 100");
+const runsOverride = flag("--runs") ? Number(opt("--runs")) : undefined;
+if (runsOverride !== undefined && (!Number.isSafeInteger(runsOverride) || runsOverride <= 0)) invalid("--runs must be a positive integer");
 
 if (flag("--list")) {
   for (const [id, c] of Object.entries(CELLS)) console.log(`${id.padEnd(26)} ${c.family.padEnd(16)} ${c.what}`);
@@ -46,35 +56,9 @@ if (flag("--list")) {
 }
 
 // ---------- statistics ----------
-const sorted = (xs) => [...xs].sort((a, b) => a - b);
-const quantile = (xs, q) => { const s = sorted(xs); if (!s.length) return NaN; const p = (s.length - 1) * q; const lo = Math.floor(p), hi = Math.ceil(p); return s[lo] + (s[hi] - s[lo]) * (p - lo); };
-const median = (xs) => quantile(xs, 0.5);
-function summary(xs) {
-  const m = median(xs);
-  const mad = median(xs.map((x) => Math.abs(x - m)));
-  const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
-  return { median: m, mean, p25: quantile(xs, 0.25), p75: quantile(xs, 0.75), p95: quantile(xs, 0.95), min: Math.min(...xs), max: Math.max(...xs), n: xs.length, mad, mad_pct: (mad / m) * 100 };
-}
-function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 const hash = (s) => [...s].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) >>> 0, 7);
 /** A fixed shuffle of 0..n-1 for a scenario: the order in which its dither phases are used, the same in every run. */
 function permutation(n, seed) { const r = rng(seed), p = [...Array(n).keys()]; for (let i = n - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [p[i], p[j]] = [p[j], p[i]]; } return p; }
-/**
- * 95% interval of B/A from paired samples: sample i of A and of B ran in the same trial slot with
- * the same dither phase, so their difference cancels the deliberate phase spread. Bootstraps the
- * cell's estimator (median or mean) of the paired differences, as a ratio to A's value.
- */
-function bootstrapRatio(a, b, seed, est = median) {
-  const r = rng(seed), n = Math.min(a.length, b.length), out = [];
-  const diffs = Array.from({ length: n }, (_, i) => b[i] - a[i]);
-  const base = est(a);
-  for (let k = 0; k < 2000; k++) {
-    const d = [];
-    for (let i = 0; i < n; i++) d.push(diffs[Math.floor(r() * n)]);
-    out.push(1 + est(d) / base);
-  }
-  return [quantile(out, 0.025), quantile(out, 0.975)];
-}
 const geomean = (xs) => Math.exp(xs.reduce((s, x) => s + Math.log(x), 0) / xs.length);
 const f1 = (x) => (Number.isFinite(x) ? x.toFixed(1) : "-");
 const pct = (x) => `${x >= 0 ? "+" : ""}${x.toFixed(1)}%`;
@@ -87,15 +71,21 @@ const val = (c) => c.value ?? c.median;
 function compareTables(base, cur, { ci } = {}) {
   const lines = [];
   const ratios = {};
+  const failing = [];
   lines.push(`${"cell".padEnd(26)} ${"base".padStart(9)} ${"current".padStart(9)} ${"delta".padStart(8)}${ci ? "  95% CI of delta  " : ""}  verdict`);
   for (const fam of FAMILIES) {
-    const ids = Object.keys(cur).filter((id) => cur[id].family === fam && base[id]);
+    const ids = Object.keys(cur).filter((id) => cur[id].family === fam && Object.hasOwn(base, id));
     if (!ids.length) continue;
     lines.push(`-- ${fam}`);
     for (const id of ids) {
       const b = val(base[id]), c = val(cur[id]), ratio = c / b;
-      if (fam !== "diagnostic") (ratios[fam] ??= []).push(ratio);
+      if (base[id].family !== fam || base[id].unit !== cur[id].unit || (base[id].estimator ?? "median") !== (cur[id].estimator ?? "median")) invalid(`--compare: incompatible measurements for ${id}`);
+      if (![b, c, ratio].every(Number.isFinite) || b <= 0 || c < 0) invalid(`--compare: invalid values for ${id} (base ${b}, current ${c})`);
       const pass = ratio <= 1 - TARGET / 100;
+      if (fam !== "diagnostic") {
+        (ratios[fam] ??= []).push(ratio);
+        if (!pass) failing.push(id);
+      }
       const flags = [pass ? "PASS" : "FAIL"];
       if (regressed(b, c)) flags.push("REGRESSED");
       const interval = ci?.[id] ? `  [${pct((ci[id][0] - 1) * 100)}, ${pct((ci[id][1] - 1) * 100)}]`.padEnd(20) : ci ? " ".repeat(20) : "";
@@ -103,23 +93,35 @@ function compareTables(base, cur, { ci } = {}) {
     }
   }
   const all = Object.values(ratios).flat();
+  if (!all.length) return [...lines, "NOT MET: no comparable non-diagnostic cells"].join("\n");
   lines.push("-- geometric mean of current/base (equal weight per cell)");
   for (const [fam, rs] of Object.entries(ratios)) lines.push(`${fam.padEnd(26)} ${pct((geomean(rs) - 1) * 100).padStart(8)}  (${rs.length} cells)`);
-  if (all.length) lines.push(`${"overall".padEnd(26)} ${pct((geomean(all) - 1) * 100).padStart(8)}  (${all.length} cells; stop predicate: every cell PASS, i.e. <= -${TARGET}%)`);
-  const failing = Object.entries(cur).filter(([id, c]) => c.family !== "diagnostic" && base[id] && val(c) / val(base[id]) > 1 - TARGET / 100).map(([id]) => id);
+  lines.push(`${"overall".padEnd(26)} ${pct((geomean(all) - 1) * 100).padStart(8)}  (${all.length} cells; stop predicate: every cell PASS, i.e. <= -${TARGET}%)`);
   lines.push(failing.length ? `NOT MET: ${failing.length} cell(s) short of -${TARGET}%: ${failing.join(", ")}` : `MET: every compared cell is at least ${TARGET}% faster`);
   return lines.join("\n");
 }
 
 if (flag("--merge")) {
-  const files = args.slice(args.indexOf("--merge") + 1).filter((a, i, all) => !a.startsWith("--") && all[i - 1] !== "--json");
+  const files = [];
+  for (const file of args.slice(args.indexOf("--merge") + 1)) {
+    if (file.startsWith("--")) break;
+    files.push(file);
+  }
   const runs = files.map((f) => JSON.parse(fs.readFileSync(f, "utf8")));
   const commits = [...new Set(runs.map((r) => r.meta.relay.commit))];
-  if (commits.length !== 1) { console.error(`--merge: the runs are of different builds (${commits.join(", ")})`); process.exit(2); }
-  const cells = {};
-  for (const id of Object.keys(runs[0].cells)) {
-    const xs = runs.flatMap((r) => r.cells[id]?.samples ?? []);
-    const c = runs[0].cells[id], est = c.estimator ?? CELLS[id]?.estimator ?? "median", st = summary(xs);
+  if (commits.length !== 1 || !commits[0]) { console.error(`--merge: the runs need the same known build (${commits.join(", ")})`); process.exit(2); }
+  const digest = runs[0].meta.relay.digest;
+  if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest) || runs.some((r) => r.meta.relay.digest !== digest)) {
+    invalid("--merge needs matching build digests. Use --compare and --current for older reports.");
+  }
+  const cells = Object.create(null);
+  for (const id of new Set(runs.flatMap((r) => Object.keys(r.cells)))) {
+    const parts = runs.filter((r) => Object.hasOwn(r.cells, id)).map((r) => r.cells[id]);
+    const estimator = (part) => part.estimator ?? CELLS[id]?.estimator ?? "median";
+    const c = parts[0], est = estimator(c);
+    if (parts.some((p) => p.family !== c.family || p.unit !== c.unit || estimator(p) !== est)) invalid(`--merge: incompatible measurements for ${id}`);
+    if (parts.some((p) => !Array.isArray(p.samples) || !p.samples.length || !p.samples.every(Number.isFinite))) invalid(`--merge: invalid samples for ${id}`);
+    const xs = parts.flatMap((p) => p.samples), st = summary(xs);
     cells[id] = { family: c.family, unit: c.unit, what: c.what, estimator: est, value: est === "mean" ? st.mean : st.median, ...st, samples: xs };
   }
   const merged = { meta: { ...runs[0].meta, merged_from: files.map((f, i) => ({ file: path.basename(f), date: runs[i].meta.date, loadavg_1m: runs[i].meta.loadavg_1m, duration_s: runs[i].meta.duration_s, warnings: runs[i].meta.warnings })) }, cells };
@@ -185,13 +187,21 @@ L.benchTmp();
 const only = opt("--only")?.split(",").filter(Boolean);
 if (only) for (const o of only) if (!CELLS[o] && !SCENARIOS.some((s) => s.id === o)) { console.error(`unknown cell or scenario ${o} (see --list)`); process.exit(2); }
 const chosen = SCENARIOS.filter((s) => (only ? only.includes(s.id) || Object.keys(s.cells).some((c) => only.includes(c)) : flag("--diag") || !Object.values(s.cells).every((c) => c.family === "diagnostic")));
-const runsOverride = opt("--runs") ? Number(opt("--runs")) : undefined;
 
 let interrupted = false;
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => { interrupted = true; L.emergencyCleanup(); unlock(); process.exit(130); });
 process.on("exit", unlock);
 
 await lock();
+const warnings = [];
+async function digestOf(relay) {
+  try { return await L.benchmarkDigest(relay); }
+  catch (err) {
+    warnings.push(`no build digest for ${relay.root}, so these samples cannot be pooled: ${err.message}`);
+    return null;
+  }
+}
+for (const { relay } of sides) relay.digest = await digestOf(relay);
 const load0 = os.loadavg()[0];
 const cores = os.cpus().length;
 const busy = (l) => l > Math.max(2, 0.15 * cores);
@@ -201,7 +211,6 @@ const heavy0 = heavyProcesses();
 if (heavy0.length) console.log(`WARNING: other processes are using CPU: ${heavy0.join(", ")}`);
 
 const samples = Object.fromEntries(sides.map((s) => [s.name, {}]));
-const warnings = [];
 const scenarioLoad = {};
 const started = Date.now();
 
@@ -247,6 +256,13 @@ for (const scn of chosen) {
   console.log(` ${((Date.now() - t0) / 1000).toFixed(1)} s${heavy.length ? `  (busy: ${heavy.join(", ")})` : ""}`);
 }
 const load1 = os.loadavg()[0];
+for (const { relay } of sides) {
+  if (relay.digest && relay.digest !== await digestOf(relay)) {
+    warnings.push(`the build at ${relay.root} changed or became unreadable during the run, so these samples cannot be pooled`);
+    relay.digest = null;
+  }
+}
+const buildMeta = ({ root, commit, digest }) => ({ root, commit, digest });
 
 // ---------- report ----------
 const cellsOf = (side) => Object.fromEntries(Object.entries(samples[side]).map(([id, xs]) => {
@@ -257,7 +273,7 @@ const cellsOf = (side) => Object.fromEntries(Object.entries(samples[side]).map((
 const result = {
   meta: {
     date: new Date().toISOString(), node: process.version, cpu: os.cpus()[0].model, cores, platform: `${os.platform()} ${os.release()}`,
-    harness: L.HARNESS_ROOT, relay: { root: candidate.root, commit: candidate.commit }, ...(opt("--ab") ? { baseline: { root: sides[0].relay.root, commit: sides[0].relay.commit } } : {}),
+    harness: L.HARNESS_ROOT, relay: buildMeta(candidate), ...(opt("--ab") ? { baseline: buildMeta(sides[0].relay) } : {}),
     loadavg_1m: { start: load0, end: load1, by_scenario: scenarioLoad }, duration_s: (Date.now() - started) / 1000, runs_override: runsOverride ?? null, warnings,
   },
   cells: cellsOf("B"),
@@ -282,10 +298,9 @@ console.log("");
 if (opt("--ab")) {
   console.log(`A (baseline) ${sides[0].relay.root}\n${table(result.baseline_cells)}\n`);
   console.log(`B (candidate) ${candidate.root}\n${table(result.cells)}\n`);
-  const meanOf = (xs) => xs.reduce((s, x) => s + x, 0) / xs.length;
-  const ci = Object.fromEntries(Object.keys(result.cells).filter((id) => result.baseline_cells[id]).map((id) => [id, bootstrapRatio(samples.A[id], samples.B[id], hash(id), CELLS[id].estimator === "mean" ? meanOf : median)]));
-  result.ab = Object.fromEntries(Object.entries(ci).map(([id, [lo, hi]]) => [id, { ratio: val(result.cells[id]) / val(result.baseline_cells[id]), ci95: [lo, hi] }]));
-  console.log(`B against A (ratio of values; 95% interval from a bootstrap of the paired differences; target -${TARGET}%)\n${compareTables(result.baseline_cells, result.cells, { ci })}`);
+  const ci = Object.fromEntries(Object.keys(result.cells).filter((id) => result.baseline_cells[id]).map((id) => [id, bootstrapRatio(samples.A[id], samples.B[id], hash(id), CELLS[id].estimator)]));
+  result.ab = Object.fromEntries(Object.entries(ci).map(([id, interval]) => [id, { ratio: val(result.cells[id]) / val(result.baseline_cells[id]), ci95: interval }]));
+  console.log(`B against A (ratio of values; 95% interval from a bootstrap of paired trials; target -${TARGET}%)\n${compareTables(result.baseline_cells, result.cells, { ci })}`);
 } else {
   console.log(table(result.cells));
 }

@@ -25,8 +25,11 @@ const DEBUG_LINE = /^\[SandboxDebug\] /;
  * Runs one turn of a CLI that takes its prompt on stdin and writes one JSON event per line, which
  * `onEvent` reads into the turn's state: Claude, and Codex's `codex exec` fallback.
  */
-export function streamTurn(spec: TurnSpec, { invocation: inv, onEvent, onStderr, unlogged }: {
-  invocation: Invocation; onEvent: OnEvent; onStderr?: (line: string, state: StreamState) => void;
+export function streamTurn(spec: TurnSpec, { invocation: inv, checkEnv, onEvent, onStderr, unlogged }: {
+  invocation: Invocation;
+  /** Environment passed to spec.checkEnvironment (defaults to inv.env; Claude passes its pre-proxy env so live proxy tokens never reach an unsandboxed `--version` probe). */
+  checkEnv?: NodeJS.ProcessEnv;
+  onEvent: OnEvent; onStderr?: (line: string, state: StreamState) => void;
   /** Events too many and too small to keep in the agent log (a stream's token deltas); still given to onEvent. */
   unlogged?: (event: Record<string, unknown>) => boolean;
 }): TurnHandle {
@@ -34,16 +37,23 @@ export function streamTurn(spec: TurnSpec, { invocation: inv, onEvent, onStderr,
   log.write(`\n# ${new Date().toISOString()} ${inv.command} ${inv.args.map((a) => JSON.stringify(a)).join(" ")}\n`);
 
   // Preparation may have grown the never floor since the turn captured its launch plan.
-  try { spec.checkEnvironment?.(inv.env); }
-  catch (err) { log.end(); throw err; }
-  // detached: the agent leads its own process group, so cancel can signal the whole group.
-  const child = spawn(executable(inv.command, inv.env.PATH), inv.args, { cwd: spec.cwd, env: inv.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  const child = (() => {
+    try {
+      spec.checkEnvironment?.(checkEnv ?? inv.env);
+      // detached: the agent leads its own process group, so cancel can signal the whole group.
+      return spawn(executable(inv.command, inv.env.PATH), inv.args, { cwd: spec.cwd, env: inv.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+    } catch (err) {
+      log.end();
+      throw err;
+    }
+  })();
   const pid = child.pid ?? -1;
   const state: StreamState = { finalMessage: "", completed: false };
   const stderrTail = diagnosticTail();
   let reported = false;
   let refused = false;
   let stopped = false;
+  let refusalStopped = false;
   /** A check relay makes after the start report failed: the prompt reached the agent, so it is not undelivered, but nothing more of the turn may run. */
   const stopIfAsked = () => {
     if (!state.stop || refused || stopped) return;
@@ -88,7 +98,8 @@ export function streamTurn(spec: TurnSpec, { invocation: inv, onEvent, onStderr,
     stopIfAsked();
     // A vendor safety stop is terminal. Stop the harness before it can retry or start tools.
     // Unlike a launch-policy rejection, the prompt reached the vendor and its session is kept.
-    if (state.refusal) {
+    if (state.refusal && !refusalStopped) {
+      refusalStopped = true;
       settled = watch.look() || settled;
       signalGroup("SIGKILL");
     }
@@ -98,8 +109,8 @@ export function streamTurn(spec: TurnSpec, { invocation: inv, onEvent, onStderr,
       settled = watch.look() || settled;
     }
   });
-  let errLine = "";
-  child.stderr.setEncoding("utf8");
+  const errParts: string[] = [];
+  child.stderr!.setEncoding("utf8");
   /** One complete stderr line: to the log; to the tail a failure quotes unless it is relay-requested debug output; to the backend's own check. */
   const errLineDone = (line: string, live = true) => {
     log.write("[stderr] " + line + "\n");
@@ -108,12 +119,16 @@ export function streamTurn(spec: TurnSpec, { invocation: inv, onEvent, onStderr,
     onStderr(line, state);
     if (live) stopIfAsked();
   };
-  child.stderr.on("data", (text: string) => {
-    errLine += text;
-    const end = errLine.lastIndexOf("\n");
+  child.stderr!.on("data", (text: string) => {
+    const end = text.lastIndexOf("\n");
     if (end >= 0) {
-      for (const line of errLine.slice(0, end).split("\n")) errLineDone(line);
-      errLine = errLine.slice(end + 1);
+      const full = errParts.length ? errParts.join("") + text.slice(0, end) : text.slice(0, end);
+      errParts.length = 0;
+      const tail = text.slice(end + 1);
+      if (tail) errParts.push(tail);
+      for (const line of full.split("\n")) errLineDone(line);
+    } else if (text) {
+      errParts.push(text);
     }
   });
 
@@ -144,9 +159,12 @@ export function streamTurn(spec: TurnSpec, { invocation: inv, onEvent, onStderr,
       await Promise.race([new Promise((r) => child.once("close", r)), new Promise((r) => { drained = setTimeout(r, 1000); })]);
       clearTimeout(drained);
     }
-    child.stdout.destroy();
-    child.stderr.destroy();
-    if (errLine) errLineDone(errLine, false);
+    child.stdout!.destroy();
+    child.stderr!.destroy();
+    if (errParts.length) {
+      errLineDone(errParts.join(""), false);
+      errParts.length = 0;
+    }
     log.end();
     // The turn is over only when nothing of the agent is left: children can outlive the leader.
     if (!groupRefused) groupRefused = !await drainGroup(pid);
@@ -203,7 +221,6 @@ export function streamTurn(spec: TurnSpec, { invocation: inv, onEvent, onStderr,
     }, spec.config.cancel_grace_ms);
     await done;
     clearTimeout(timer);
-    if (signalGroup("SIGKILL")) killProcs(watch.procs());
   };
 
   return { pid, pgid: pid, startedAt: procStart(pid), done, cancel };

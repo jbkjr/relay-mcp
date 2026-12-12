@@ -36,13 +36,15 @@ interface BrokerRecord { socket: string; pid: number; start: string | null }
 
 function publishBroker(owner: string, socket: string): void {
   const file = brokerRecord(owner);
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ socket, pid: process.pid, start: procStart(process.pid) } satisfies BrokerRecord), { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify({ socket, pid: process.pid, start: procStart(process.pid) } satisfies BrokerRecord), { mode: 0o600, flag: "wx" });
     fs.renameSync(tmp, file);
   } catch {
     // Workers this root started have its address already; only rediscovery after a restart is lost.
+  } finally {
+    fs.rmSync(tmp, { force: true });
   }
 }
 function unpublishBroker(owner: string, socket: string): void {
@@ -258,7 +260,13 @@ export async function openRootEnvironment(inst: Instance, opts: {
   try { return await started; } finally { opening.delete(inst.token); }
 }
 
-export async function closeRootEnvironment(inst: Instance): Promise<void> { await roots.get(inst.token)?.close(); }
+export async function closeRootEnvironment(inst: Instance): Promise<void> {
+  const inflight = opening.get(inst.token);
+  if (inflight) {
+    try { await inflight; } catch { /* startup failed */ }
+  }
+  await roots.get(inst.token)?.close();
+}
 
 // Names/policy only; comparison stays in memory and is deliberately not a reusable value hash.
 // Every config input of a selection is here: the target's effective child_env and child_auth, and

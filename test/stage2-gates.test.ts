@@ -412,6 +412,47 @@ test("stage 2 gates: 0.170.0's default-on features are pinned off from 0.170.0 w
   }
 });
 
+test("stage 2 gates: 0.176.0's default-on features are pinned off from 0.176.0 without requiring them earlier; daemon_updates is allowed on", async () => {
+  const added = [
+    "command_sessions_world_state", "concurrent_reasoning_summaries", "defer_async_user_messaging", "defer_goal_tools",
+    "gateway_setup_wizard", "gcp_setup_wizard", "hide_model_catalog_in_context", "mcp_connection_sharing",
+    "mcp_lazy_stdio_startup", "mcp_shared_repl_cwd", "model_catalog_in_context", "model_catalog_lookup",
+    "omit_skill_descriptions", "pets", "pets_creation", "tui_workspace",
+  ];
+  assert.deepEqual([...S2.STAGE2_FEATURES_OFF_0176], added);
+  assert.ok(S2.STAGE2_FEATURES_ALLOWED_ON.includes("daemon_updates"));
+  for (const f of added) {
+    assert.ok(!S2.STAGE2_FEATURES_OFF.includes(f), f);
+    assert.ok(!S2.STAGE2_FEATURES_OFF_0170.includes(f), f);
+    assert.ok(!S2.STAGE2_FEATURES_ALLOWED_ON.includes(f), f);
+  }
+  for (const version of [[0, 170, 0], [0, 175, 0], [0, 176, 0], [0, 177, 0]]) {
+    const v = version.join(".");
+    const pinned = version[1] >= 176;
+    const s = spec();
+    switched(true, () => assert.equal(S2.stage2Admission(s, {}, { ...okProbes, version: () => version }), null));
+    const plan = S2.stage2Plan(s, NET);
+    const off = Object.keys(plan.features);
+    assert.deepEqual(off, S2.stage2FeaturesOff(version));
+    for (const kept of ["plugin_discovery_prefetch", "prediction_preserve_parent_tools", "incremental_tools_legacy_gcp", "deferred_tool_world_state", "code_mode_host_grpc"]) assert.ok(off.includes(kept), `${v} ${kept}`);
+    const eff = { ...goodEff(), features: { ...plan.features } };
+    const listed: [string, unknown][] = [...off.map((g): [string, unknown] => [g, false]), ["daemon_updates", true]];
+    const read = (features = listed, config = eff) => S2.stage2Readback(fakeRpc({ features }), config, cwd, undefined, off);
+    assert.equal(await read(), null, `${v} reads back with its own off policy and daemon_updates on`);
+    for (const f of added) {
+      assert.equal(off.includes(f), pinned, `${v} ${f}`);
+      assert.equal(plan.c.includes(`features.${f}=false`), pinned, `${v} ${f}`);
+      // 0.176.0's default: listed on. Refused on every version, pinned or not.
+      assert.match(await read([...listed.filter(([name]) => name !== f), [f, true]]) ?? "", new RegExp(f), `${v} ${f}`);
+      if (pinned) {
+        assert.match(await read([...listed.filter(([name]) => name !== f), [f, true]]) ?? "", new RegExp(`reports ${f} on`), `${v} ${f}`);
+        assert.match(await read(listed, { ...eff, features: { ...eff.features, [f]: true } }) ?? "", new RegExp(f), `${v} ${f}`);
+        assert.match(await read(listed.filter(([name]) => name !== f)) ?? "", new RegExp(`does not list the features ${f}`), `${v} ${f}`);
+      }
+    }
+  }
+});
+
 const brokerConfig = { url: "http://127.0.0.1:47203/mcp", toolTimeoutS: 3900 };
 const brokerEntry = () => ({
   url: brokerConfig.url, bearer_token_env_var: "RELAY_BROKER_TOKEN", environment_id: "local",

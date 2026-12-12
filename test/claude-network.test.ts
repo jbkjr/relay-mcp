@@ -1,11 +1,11 @@
 // Claude's network grant through relay's proxy (relay 1.0.5): the sandbox's report, the proxy environment,
 // and the managed settings that refuse it. The turns themselves are in modes.test.ts ("shell network (claude)").
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import "./helpers.ts";
 import { claudeModelHosts, claudeProxyEnv, claudeProxyReport, devModelStub } from "../dist/backends/claude.js";
 import net from "node:net";
 import { managedNetworkProblem } from "../dist/core/claude-settings.js";

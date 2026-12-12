@@ -7,7 +7,7 @@ import { codex } from "./codex.js";
 import { copilot } from "./copilot.js";
 import { gemini } from "./gemini.js";
 import { grok } from "./grok.js";
-import { TARGET_IDS, VENDOR_NAMES, type Target, type TargetDef, type Vendor } from "./types.js";
+import { TARGET_IDS, type Target, type TargetDef, type Vendor } from "./types.js";
 import { unknownStrict, unknownRefusal, unknownOff, noneRefusal, familyRefusal, defaultRefusal } from "../core/steering.js";
 
 export { SPEEDS, speedRank, TARGET_IDS, VENDOR_NAMES, type Capabilities, type FamilyId, type Speed, type SpeedOption, type Target, type TargetDef, type Vendor } from "./types.js";

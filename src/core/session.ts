@@ -13,7 +13,7 @@ import { writeContextFile } from "./context.js";
 import { cancelledAbove, db, getNode, getTurn, nodeTurns, now, recordLaunchLeader, runConfig, normaliseWorkCwd, setParam, tx, updateNode, updateTurn, workCwd, type NodeRow, type TurnRow } from "./db.js";
 import { groupAlive } from "./procs.js";
 import { dropSkillAssets, nodeHasLiveExecutor, noteSkillAssets } from "./stage2-executors.js";
-import { assertOverlayLaunch, consumeOverlay, destinationOverlay, finishOverlay, getOverlay, originOverlay, overlayDeadlineExpired, overlayPrompt, overlayRemainingMs, overlayTurnProblem, prepareOverlayRestart, stopOverlay, type Cleanup, type OverlayRecord } from "./restart-overlay.js";
+import { assertOverlayLaunch, capturedLaunchClass, consumeOverlay, destinationOverlay, finishLaunchReservation, finishOverlay, getOverlay, launchReservationState, originOverlay, overlayDeadlineExpired, overlayPrompt, overlayRemainingMs, overlayTurnProblem, prepareOverlayRestart, reserveLaunch, stopOverlay, type Cleanup, type OverlayRecord } from "./restart-overlay.js";
 import { localNetworkKey, queuedSpeeds, reviewParams, sessionParams, speedChange, speedOf } from "./params.js";
 import { acquireSlot, releaseSlot } from "./slots.js";
 import { speedRank, targetDef, targetLabel, type Speed } from "../targets/index.js";
@@ -27,7 +27,6 @@ import { claimTurnEnvironment, type ClaimedEnvironment } from "./env-broker.js";
 import { assertNeverLaunchCurrent, checkpointNever } from "./never-checkpoint.js";
 import { neverGrantProblem } from "./never-policy.js";
 import { neverToolAdapters } from "./never-tools.js";
-import { capturedLaunchClass, reserveLaunch, launchReservationState, finishLaunchReservation } from "./restart-overlay.js";
 
 /** Turns in flight in this worker process, so a signal handler can cancel them. */
 const active = new Set<TurnHandle>();
@@ -360,8 +359,9 @@ async function runScopedSessionTurn(
       const tree = turnTree(node);
       if (tree && "error" in tree) throw new Error(tree.error);
       // A stage-2 Codex turn is confined by relay's own Seatbelt, whose launch makes this check (prepareLaunch).
-      const confinement = turnConfinement({ config: cfg, target: targetDef(node.target!), grant: grantFor(node, access) });
-      const hardLinked = hardLinkProblem(node, access, cfg.allow_dangerous, tree ?? null, grantFor(node, access), confinement);
+      const turnGrant = grantFor(node, access);
+      const confinement = turnConfinement({ config: cfg, target: targetDef(node.target!), grant: turnGrant });
+      const hardLinked = hardLinkProblem(node, access, cfg.allow_dangerous, tree ?? null, turnGrant, confinement);
       if (hardLinked) throw new Error(hardLinked);
       // The environment claimed as the turn was picked up, only if nothing it was claimed under has
       // changed while the turn waited (its policy, config file, directory, grant or worker): if it
@@ -379,12 +379,12 @@ async function runScopedSessionTurn(
       const gitDirs = node.worktree && tree ? [tree.commonDir, tree.gitDir] : undefined;
       const reviewId = sessionParams(node).review_id;
       const reviewNode = reviewId ? getNode(reviewId) : null;
-      const independent = nodeTurns(node.id).find((t) => t.id === turnId)?.source === `review:${reviewId}`;
+      const independent = getTurn(turnId)?.source === `review:${reviewId}`;
       // Stage 2, only while switched on: who confines this Codex turn's commands, for status and brief
       // (no registry schema change); the skill package copied where its commands can read it.
       let skills = extensions?.skills;
       if (stage2Enabled(process.env, cfg) && node.target === "codex") {
-        const relayEnforced = Boolean(destinationOverlay(nodeId, turnId)) || turnConfinement({ config: cfg, target: targetDef(node.target), grant: grantFor(node, access) }) === "relay-enforced";
+        const relayEnforced = Boolean(destinationOverlay(nodeId, turnId)) || confinement === "relay-enforced";
         recordEnforcement(node.id, turnId, relayEnforced ? "relay" : "codex");
         if (relayEnforced && skills) {
           extAssets = stage2SkillAssets({ skills });
@@ -397,7 +397,7 @@ async function runScopedSessionTurn(
       // this later in backend preparation let a sibling checkpoint invalidate a fresh launch.
       if (node.target === "codex") prepareCodexHome(cfg);
       const neverPolicy = checkpointNever(node.run_id, "launch");
-      const neverProblem = neverGrantProblem(neverPolicy, grantFor(node, access) ?? {}, access === "write" ? [launchCwd] : []);
+      const neverProblem = neverGrantProblem(neverPolicy, turnGrant ?? {}, access === "write" ? [launchCwd] : []);
       if (neverProblem) throw new Error(neverProblem);
       const pendingOverlay = destinationOverlay(nodeId, turnId);
       if (pendingOverlay) {
@@ -412,12 +412,12 @@ async function runScopedSessionTurn(
         neverPolicy,
         ...(overlay ? { overlay } : {}),
         checkEnvironment: () => {
-          if (reserved) { launchReservationState(node.run_id, turnId, "running"); launchAttempted = true; }
           // Even without an overlay, observe this Mac's addresses as well as any additions
           // another checkpoint kept while the backend prepared the turn.
           checkpointNever(node.run_id, "launch");
           if (overlay) assertOverlayLaunch(overlay, turnId);
           assertNeverLaunchCurrent(node.run_id, neverPolicy);
+          if (reserved) { launchReservationState(node.run_id, turnId, "running"); launchAttempted = true; }
         },
         onNote: (note) => {
           const notes = sessionParams(getNode(node.id)!).notes ?? [];
@@ -458,7 +458,7 @@ async function runScopedSessionTurn(
           return requestApproval(node.id, turnId, ask, () => turnOver() || cancelCheck() || Boolean(overlayTurnProblem(nodeId, turnId)));
         },
         heldForJob: (ask) => heldForJob(node.id, ask),
-        grant: grantFor(node, access),
+        grant: turnGrant,
         markers: { runId: node.run_id, nodeId: node.id, depth: node.depth },
         ...(skills ? { skills } : {}),
         ...(ext?.mcp_servers.length ? { extensionServers: ext.mcp_servers.map((s) => s.name) } : {}),
@@ -523,9 +523,13 @@ async function runScopedSessionTurn(
         void handle.cancel();
       }
     }, tick);
-    const done = applyRecordedCancellation(await handle.done, getTurn(turnId)?.status);
-    clearInterval(poll);
-    active.delete(handle);
+    let done: TurnResult;
+    try {
+      done = applyRecordedCancellation(await handle.done, getTurn(turnId)?.status);
+    } finally {
+      clearInterval(poll);
+      active.delete(handle);
+    }
     // What relay keeps of the turn (its reply, its error, the backend's warnings and speed warnings,
     // which can quote Claude's fast-mode notice, the commands its agent was refused) holds none of
     // the secrets relay passes on, nor the structured own_review arguments a reply can echo:

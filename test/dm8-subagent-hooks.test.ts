@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { settingsAnswerForPerson } from "../dist/core/claude-settings.js";
 import { harness, INTERACTIVE_CLAUDE, UNAVAILABLE_REPLY } from "./helpers.ts";
+import { settingsAnswerForPerson } from "../dist/core/claude-settings.js";
 
 test("DM8 subagents: user, project and CLAUDE_CONFIG_DIR frontmatter hooks withhold confirm and adopt", async () => {
   const h = await harness();

@@ -10,9 +10,9 @@ import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { parse as parseToml } from "smol-toml";
+import { CLI, harness, hostVar, release, scratchEnv, scratchOnly, task, until, type Harness, type Rec, type Rule } from "./helpers.ts";
 import { SANDBOX_EXEC } from "../dist/confine/seatbelt.js";
 import { VERIFIED } from "../dist/targets/verified.js";
-import { CLI, harness, hostVar, release, scratchEnv, scratchOnly, task, until, type Harness, type Rec, type Rule } from "./helpers.ts";
 
 /** A made-up key of the shape Google issues (39 characters). Nothing real. */
 const FAKE_KEY = "AIzaTEST-not-a-real-key_0123456789abcde";
@@ -444,6 +444,7 @@ test("gemini: relay builds its home each turn (its settings and policy, read-onl
     assert.equal(decide("write_file"), "allow", "relay's sandbox is the boundary: tools need no approval inside it");
     assert.equal(decide("run_shell_command"), "allow");
     assert.equal(policy.rule.find((r) => r.toolName === "run_shell_command")!.allowRedirection, true);
+    assert.equal(policy.rule.find((r) => r.toolName === "run_shell_command")!.allowCommandSubstitution, true);
     assert.equal(decide("save_memory"), "deny");
     assert.equal(decide("invoke_agent"), "deny", "nor its subagents, should they be on");
     assert.equal(decide("web_fetch"), "allow", "with the network on, its web tools are its own");

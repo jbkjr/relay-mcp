@@ -127,7 +127,7 @@ export function checkStage2Network(net: Stage2Network): void {
   const deniedTcp = list("deniedTcp"), deniedUdp = list("deniedUdp"), relayRange = list("relayRange"), bindPorts = list("bindPorts");
   if (net.egress !== undefined && !["raw", "none"].includes(net.egress)) throw new Error("stage-2 network: invalid overlay egress");
   for (const key of ["connectPorts", "listenPorts"] as const) {
-    if (net[key] !== undefined && (!Array.isArray(net[key]) || net[key]!.some(p => !isPort(p) || relayRange.includes(p)))) throw new Error(`stage-2 network: invalid or protected overlay ${key}`);
+    if (net[key] !== undefined && (!Array.isArray(net[key]) || net[key]!.some(p => !isPort(p) || relayRange.includes(p)) || new Set(net[key]).size !== net[key]!.length)) throw new Error(`stage-2 network: invalid or protected overlay ${key}`);
     const staticPort = net[key]?.find(p => STATIC_DENIED_TCP.includes(p));
     if (staticPort !== undefined) throw new Error(`stage-2 network: static denied TCP port ${staticPort} cannot be an overlay ${key === "connectPorts" ? "connect" : "listen"} exception`);
   }
@@ -142,6 +142,6 @@ export function checkStage2Network(net: Stage2Network): void {
   if (inRange.length) throw new Error(`stage-2 network: block port(s) ${inRange.join(", ")} are also in the relay-range deny`);
   const deniedOwn = [net.execPort, ...bindPorts].filter((p) => deniedTcp.includes(p));
   if (deniedOwn.length) throw new Error(`stage-2 network: port(s) ${deniedOwn.join(", ")} are both the turn's own and denied`);
-  const total = deniedTcp.length + deniedUdp.length + relayRange.length + bindPorts.length + 1 + (net.connectPorts?.length ?? 0) + (net.listenPorts?.length ?? 0);
+  const total = deniedTcp.length + deniedUdp.length + relayRange.length + bindPorts.length + 1 + (net.connectPorts?.length ?? 0) + (net.listenPorts?.length ?? 0) + (net.mediatedPort !== undefined ? 1 : 0);
   if (total > STAGE2_MAX_PORTS) throw new Error(`stage-2 network: ${total} ports is more than one profile carries (${STAGE2_MAX_PORTS}); relay does not shorten the denylist, so the turn is refused`);
 }

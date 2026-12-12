@@ -72,7 +72,26 @@ export interface Cleanup { clean: boolean; problem?: string; survivors?: number[
 interface OverlayClock { wall(): number; mono(): number; boot(): string; owner?(): { pid: number; start: string } }
 // Kernel monotonic time is comparable across workers. Boot fingerprint detects reboot/clock jumps.
 const monotonicMs = () => Number(process.hrtime.bigint() / 1_000_000n);
-const REAL_CLOCK: OverlayClock = { wall: Date.now, mono: monotonicMs, boot: () => String(Math.round((Date.now() - monotonicMs()) / 10_000)) };
+const REAL_CLOCK: OverlayClock = { wall: Date.now, mono: monotonicMs, boot: () => `boot:${Date.now() - monotonicMs()}` };
+const sameBoot = (recorded: string | undefined, current: string): boolean => {
+  if (recorded === current) return true;
+  const msOf = (v: string | undefined): number | null => {
+    if (!v) return null;
+    if (v.startsWith("boot:")) {
+      const n = Number(v.slice(5));
+      return Number.isFinite(n) ? n : null;
+    }
+    // Legacy boot-fingerprint format from earlier releases: Math.round(bootMs / 10_000).
+    if (/^\d+$/.test(v)) {
+      const n = Number(v) * 10_000;
+      return Number.isFinite(n) ? n : null;
+    }
+    return null;
+  };
+  const a = msOf(recorded), b = msOf(current);
+  const tol = recorded?.startsWith("boot:") && current.startsWith("boot:") ? 10_000 : 15_000;
+  return a !== null && b !== null && Math.abs(a - b) <= tol;
+};
 let clock = REAL_CLOCK;
 export function setOverlayClockForTests(c: OverlayClock | null): void { clock = c ?? REAL_CLOCK; }
 const active = (r: OverlayRecord) => !["expired", "denied", "cancelled", "failed"].includes(r.state);
@@ -166,8 +185,7 @@ export function createOverlayRequest(input: OverlayRequestInput): OverlayRecord 
   const reason = z.string().min(1).max(8192).parse(input.reason);
   const continuation = z.string().max(262144).parse(input.continuation);
   const intended = input.intended === undefined ? undefined : z.object({ argv: z.array(z.string().max(65536)).max(1024).optional(), script: z.string().max(262144).optional(), cwd: z.string().max(4096).optional() }).strict().parse(input.intended);
-  if (!input.authority?.owningRoot || !input.authority.tokenBinding || !["owning_run_root", "person"].includes(input.authority.required_decider)) throw new Error("overlay requires authenticated root identity bindings");
-  if (capabilities.some(c => c.kind === "network" && ["raw", "local"].includes(c.mode)) && input.authority.required_decider !== "person") throw new Error("raw/local overlay requires a person decision");
+  if (capabilities.some(c => c.kind === "network" && ["raw", "local"].includes(c.mode)) && authority.required_decider !== "person") throw new Error("raw/local overlay requires a person decision");
   const policy = checkpointNever(n.run_id, "approval");
   const mediated = mediatedNetworkProblem({ capabilities, baseline: mediatedBaseline(sessionParams(n).grant, config), policy });
   if (mediated) throw new Error(`capability_unavailable: ${mediated}`);
@@ -214,7 +232,7 @@ export function createOverlayRequest(input: OverlayRequestInput): OverlayRecord 
   });
 }
 function pendingCurrent(r: OverlayRecord): void {
-  if (r.request.clockBoot !== clock.boot() || clock.mono() >= r.request.pendingMonotonicDeadline || clock.wall() < r.request.createdAt || clock.wall() >= r.request.pendingDeadline || (r.request.hardDeadline !== undefined && clock.wall() >= r.request.hardDeadline)) throw new Error("overlay approval/restart deadline expired");
+  if (!sameBoot(r.request.clockBoot, clock.boot()) || clock.mono() >= r.request.pendingMonotonicDeadline || clock.wall() < r.request.createdAt || clock.wall() >= r.request.pendingDeadline || (r.request.hardDeadline !== undefined && clock.wall() >= r.request.hardDeadline)) throw new Error("overlay approval/restart deadline expired");
 }
 /** WP3 MUST authenticate decider and commit its terminal decision in the SAME registry transaction.
  * Call checkpointNever outside that transaction, then this function inside it. */
@@ -307,8 +325,8 @@ export function consumeOverlay(runId: string, id: string, destinationTurn: numbe
 }
 /** A clock discrepancy cannot renew consent. Wall time is recovery evidence; hrtime enforces elapsed time. */
 export function overlayDeadlineExpired(r: OverlayRecord): boolean {
-  if (r.consumedAt === undefined) return r.request.clockBoot !== clock.boot() || clock.mono() >= r.request.pendingMonotonicDeadline || clock.wall() < r.request.createdAt || clock.wall() >= r.request.pendingDeadline;
-  return r.boot !== clock.boot() || clock.wall() < r.consumedAt || clock.wall() >= r.recoveryDeadline! || clock.mono() >= r.monotonicDeadline!;
+  if (r.consumedAt === undefined) return !sameBoot(r.request.clockBoot, clock.boot()) || clock.mono() >= r.request.pendingMonotonicDeadline || clock.wall() < r.request.createdAt || clock.wall() >= r.request.pendingDeadline;
+  return !sameBoot(r.boot, clock.boot()) || clock.wall() < r.consumedAt || clock.wall() >= r.recoveryDeadline! || clock.mono() >= r.monotonicDeadline!;
 }
 export function stopOverlay(runId: string, id: string, outcome: string): OverlayRecord {
   const change = () => { const r = getOverlay(runId, id); if (active(r)) { r.state = "stopping"; r.outcome = outcome; return save(r); } return r; };

@@ -215,7 +215,7 @@ export interface TargetDef {
    * For a harness that takes relay's tools through its own command-based tool discovery rather than
    * relay's MCP bridge (Gemini CLI, which connects no MCP server in the untrusted folder relay runs
    * it in): the prefix the harness puts on each discovered tool's name, which relay's prompts tell
-   * the agent, and the harness versions relay's tools were verified on live. Informational: the tools
+   * the agent, and versions checked live or by source comparison. Informational: the tools
    * are offered on every version relay's version gate lets run, since what keeps them safe is relay's
    * sandbox and broker; each launch checks that discovery ran and tells the agent where it did not
    * (backends/gemini.ts geminiDiscoveryCheck). Doctor says whether the installed version is listed,

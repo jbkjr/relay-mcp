@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { canonical, consultHome, expandHome, foldedPath, harnessHome, overlapsEntryAnyCase, relayHome, worktreesHome } from "./config.js";
 import { configProtection, relayWriteProtected } from "./protected-config.js";
-import { keyAuthority, keyPathsToDeny } from "./api-keys.js";
+import { keyAuthority } from "./api-keys.js";
 import { hardLinksOutside } from "../confine/hardlinks.js";
 import { nativeTempAlias, nativeTempRoot, privateStateRoot } from "../confine/private-root.js";
 import { rangePorts } from "../confine/ports.js";
@@ -66,7 +66,7 @@ export function neverPathIdentity(p: string): NeverIdentity[] {
   return unique(pins);
 }
 function pathEntry(id: string, p: string, access: "all" | "write", home: string, managedNames: ReadonlySet<string>, what?: string): NeverPath {
-  const named = path.resolve(p.replace(/^~(?=\/)/, home));
+  const named = path.resolve(p.replace(/^~(?=$|\/)/, home));
   const real = canonical(named);
   const aliases = [...new Set([named, real])].sort();
   // Relay creates/recreates its state roots and short temp link during normal launch. Their
@@ -88,10 +88,10 @@ export function resolveNeverPolicy(o: { never?: NeverConfig; home?: string; code
   const add = (id: string, p: string, access: "all" | "write" = "all", what?: string) => paths.push(pathEntry(id, p, access, home, managedNames, what));
   if (o.builtins !== false) {
     if (enabled("credentials.files")) {
-      for (const p of ["~/.ssh", "~/.aws", "~/.gnupg", "~/.netrc", "~/.codex/auth.json", "~/.claude/.credentials.json", "~/.claude/credentials.json", "~/.config/gh/hosts.yml", "~/.config/gcloud", "~/.gemini/oauth_creds.json", "~/.gemini/google_accounts.json", "~/.copilot", "~/.grok/auth.json", "~/.config/relay-keys"]) add("credentials.files", p);
+      for (const p of ["~/.ssh", "~/.aws", "~/.gnupg", "~/.netrc", "~/.codex/auth.json", "~/.claude/.credentials.json", "~/.claude/credentials.json", "~/.config/gh/hosts.yml", "~/.config/gcloud", "~/.gemini/oauth_creds.json", "~/.gemini/google_accounts.json", "~/.copilot", "~/.grok/auth.json"]) add("credentials.files", p);
       const keys = keyAuthority();
       if (keys.problem) throw new Error(`never credentials.files cannot resolve configured key stores: ${keys.problem}`);
-      for (const p of keyPathsToDeny()) add("credentials.files", p);
+      for (const p of keys.denyPaths) add("credentials.files", p);
     }
     if (enabled("credentials.relay-codex-home")) for (const p of [path.join(home, ".local/share/relay-codex-home"), ...(o.codexHome ? [o.codexHome] : [])]) add("credentials.relay-codex-home", p);
     if (enabled("credentials.keychain")) for (const p of [path.join(home, "Library/Keychains"), "/Library/Keychains"]) add("credentials.keychain", p);
@@ -247,6 +247,3 @@ export function neverGrantProblem(p: NeverPolicy, grant: { write_paths?: readonl
 export const neverProfileInputs = (p: NeverPolicy) => ({ hash: p.hash, denyAll: unique(p.paths.filter(x => x.access === "all").flatMap(x => x.aliases)), denyWrite: unique(p.paths.filter(x => x.access === "write").flatMap(x => x.aliases)), ports: p.ports, pins: unique([...p.paths.flatMap(x => x.pins), ...p.authorityPins]), denyKeychain: p.keychain, protectAuthority: p.authority, authorityRoots: p.authorityRoots, authorityPorts: p.authorityPorts, ipv6ServicePortOverblocking: true as const });
 export const neverProxyInputs = (p: NeverPolicy) => ({ hash: p.hash, hosts: p.hosts, ports: p.ports, authorityPorts: p.authorityPorts, localAddresses: p.localAddresses, rawAllowed: p.hosts.length === 0 });
 export const neverHostedWebDisabled = (p: NeverPolicy): boolean => p.hosts.length > 0;
-export function neverHostedWebProblem(p: NeverPolicy, effective: unknown): string | null {
-  return neverHostedWebDisabled(p) && effective !== "disabled" ? 'never.hosts requires effective web_search="disabled" readback, withholding hosted search and web__run including open-page' : null;
-}

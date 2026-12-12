@@ -1,3 +1,4 @@
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -6,7 +7,6 @@ import { test } from "node:test";
 import { CLAUDE_BUILTIN_PLUGINS, claudeSkillsProblem } from "../dist/backends/claude.js";
 import { skillsProblem } from "../dist/backends/codex-app.js";
 import { claudeInitProblem } from "../dist/install/claude-init.js";
-import "./helpers.ts";
 
 // Selected fields from the actual 0.163.0 skills/list and 2.1.302 local /skills init reports.
 // The disable list covers the built-in registry of the versions in VERIFIED.claudeBuiltinPlugins (src/targets/verified.ts); 2.1.302 source accepts the extra false entries.

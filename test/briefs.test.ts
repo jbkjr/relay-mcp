@@ -4,9 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { harness } from "./helpers.ts";
 import { briefSkill, HOSTS } from "../dist/hosts/index.js";
 import { otherTargets, TARGETS, TESTED } from "../dist/targets/index.js";
-import { harness } from "./helpers.ts";
 
 const ADAPTERS = path.resolve(import.meta.dirname, "..", "adapters");
 const build = () => import("../adapters/generate.mjs");

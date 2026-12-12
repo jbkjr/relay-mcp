@@ -331,7 +331,7 @@ The ones most people meet first. The full list, with what each one covers, is
 A personal tool, published as it is: built and used by one person, on their own Macs, before this
 first public release.
 
-- Recorded tested floors: Claude Code 2.1.302 and codex-cli 0.163.0 (including speed protocol checks). codex-cli 0.164.0 was also checked on 2026-10-23 (read, write, resume and Daybreak runs, at standard speed); the floor stays 0.163.0. Relay's Codex route has been checked on codex-cli <!-- verified:codexCli -->0.163.0, 0.164.0, 0.167.0, 0.167.1, 0.167.2 and 0.170.0<!-- /verified -->. macOS checks are recorded on 27.0, 27.0.1, 27.2 and 27.2.1; doctor reports these and warns on an untested version. Relay refuses to launch an agent on another platform, or with an older CLI, unless you set `allow_untested`.
+- Recorded tested floors: Claude Code 2.1.302 and codex-cli 0.163.0 (including speed protocol checks). codex-cli 0.164.0 was also checked on 2026-10-23 (read, write, resume and Daybreak runs, at standard speed); the floor stays 0.163.0. Relay's Codex route has been checked on codex-cli <!-- verified:codexCli -->0.163.0, 0.164.0, 0.167.0, 0.167.1, 0.167.2, 0.170.0 and 0.176.0<!-- /verified -->. macOS checks are recorded on 27.0, 27.0.1, 27.2 and 27.2.1; doctor reports these and warns on an untested version. Relay refuses to launch an agent on another platform, or with an older CLI, unless you set `allow_untested`.
 - The automated tests run against stub agents and test relay's own logic; where an installed Codex is found, they also check Codex's sandbox as relay configures it, without a model. The confinement claims rest on the qualification records in [docs/qualification](docs/qualification), run on real CLIs before each release.
 - Both CLIs change often, and OpenAI labels `codex app-server` experimental. An update to either can break relay.
 - Read [Security model](#security-model) before giving it write access to a repository you care about.
@@ -394,7 +394,7 @@ Open an issue with what you ran, what happened, your macOS version and the outpu
 
 A security problem (a way around confinement, the never floor, the network proxy or approvals, or a check that claims a protection that is not there) goes through GitHub's private vulnerability reporting instead of an issue: see [SECURITY.md](SECURITY.md).
 
-Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) for how they land.
+Contributions are welcome. See [Development](#development) for setup and testing instructions.
 
 ## License
 

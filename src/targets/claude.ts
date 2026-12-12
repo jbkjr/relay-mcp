@@ -48,7 +48,19 @@ export const claude: TargetDef = {
             kind: "command", summary: String(input.command ?? ""), reason: typeof input.description === "string" ? input.description : undefined,
             ...(input.dangerouslyDisableSandbox === undefined || input.dangerouslyDisableSandbox === false ? { detail: { sandboxed: true } } : {}),
           }
-          : typeof input.file_path === "string" ? { kind: "file", summary: `${tool} ${input.file_path}`, paths: [input.file_path] }
+          : (tool === "Edit" || tool === "Write" || tool === "MultiEdit") && typeof input.file_path === "string"
+            ? { kind: "file", summary: `${tool} ${input.file_path}`, paths: [input.file_path] }
+          : tool === "Read" && typeof input.file_path === "string"
+            ? { kind: "path", summary: `${tool} ${input.file_path}`, paths: [input.file_path], detail: { path_access: "read" } }
+          : tool === "NotebookEdit" && typeof input.notebook_path === "string"
+            ? { kind: "file", summary: `${tool} ${input.notebook_path}`, paths: [input.notebook_path] }
+          : (tool === "Grep" || tool === "Glob" || tool === "LS") && typeof input.path === "string"
+            && !(tool === "Glob" && typeof input.pattern === "string" && (
+              input.pattern.startsWith("/") || input.pattern.startsWith("~")
+              || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(input.pattern)
+              || (input.pattern.includes("{") && /(?:[~/]|\.\.)/.test(input.pattern))
+            ))
+            ? { kind: "path", summary: `${tool} ${JSON.stringify(input)}`, paths: [input.path], detail: { path_access: "read" } }
           // The whole input, uncut: allowing runs the call with all of it, so all of it is what is
           // shown (the dialog shows it through shown(); JSON keeps it on one line).
           : { kind: "tool", summary: `${tool} ${JSON.stringify(input)}` };

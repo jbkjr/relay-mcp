@@ -1,7 +1,7 @@
 // The environment a launched agent gets: relay's own variables set afresh, credentials removed as
 // the target signs in, the host session's own variables kept out, and an endpoint that would send
 // the CLI elsewhere refused. Built once per turn, checked, in the backend's prepare (agentEnv).
-import { authFor, relayHome, worktreesHome, type RelayConfig, type Target } from "../core/config.js";
+import { relayHome, worktreesHome, type RelayConfig, type Target } from "../core/config.js";
 import { CREDENTIALS, TARGETS, targetDef, targetLabel } from "../targets/index.js";
 import type { TurnSpec } from "./types.js";
 import { backendEnvironmentRoots, capturedRootEnvironment, effectiveChildEnv, mandatoryEnvironmentReason, selectEnvironment } from "../core/env-policy.js";
@@ -33,23 +33,6 @@ export function scrubbedCredentials(target: Target, config: RelayConfig): RegExp
 const HOST_SESSION_MARKERS = ["CLAUDE_CODE_DESKTOP_APP_VERSION", "CLAUDE_AGENT_SDK_VERSION"] as const;
 /** Whether relay runs under the Claude desktop app or another Agent SDK host (an empty marker does not count). */
 export const hostSession = (env: NodeJS.ProcessEnv = capturedRootEnvironment): boolean => HOST_SESSION_MARKERS.some((m) => Boolean(env[m]));
-/**
- * Whether `key` belongs to the host session relay runs in and is kept from every launched agent:
- * the markers always, and Anthropic's endpoint variables when relay runs under such a host and
- * Claude signs in with its login ("child_auth" "login" for Claude). Under that setting the
- * credentials that go with an endpoint are removed too, so the agent goes to Anthropic on its own
- * login, which the init check verifies along with the model. Where Claude may sign in with a key,
- * removing the endpoint would send the key meant for it to Anthropic (or to a nested agent that
- * would), so the endpoint stays and Claude's endpoint check refuses it, as it does without a host:
- * there the person set the variable, and relay does not quietly undo that.
- */
-function hostSessionVariable(key: string, config: RelayConfig, env: NodeJS.ProcessEnv = capturedRootEnvironment): boolean {
-  // Codex lets an embedding app override clientInfo's originator with this variable. A relay
-  // child must identify as relay, not inherit the root's T3 identity (or another app's).
-  if (key === "CODEX_INTERNAL_ORIGINATOR_OVERRIDE") return true;
-  if ((HOST_SESSION_MARKERS as readonly string[]).includes(key)) return true;
-  return hostSession(env) && authFor(config, "claude") === "login" && targetDef("claude").endpointEnv.test(key);
-}
 
 /** The released names each environment childEnv built actually carries, by that environment. */
 const releasedNames = new WeakMap<NodeJS.ProcessEnv, readonly string[]>();
@@ -64,33 +47,19 @@ export function releasedIn(env: NodeJS.ProcessEnv): readonly string[] {
 }
 
 /**
- * Environment for the agent process. Credentials are removed as scrubbedCredentials says, and the
- * host session's own variables as hostSessionVariable says; the backend removes what identifies
- * the parent session. Relay's own variables are set afresh.
+ * Environment for the agent process. Mandatory guards (backend-owned names, vendor credentials,
+ * login overrides, host-session markers/endpoints, and foreign harness controls) are enforced by
+ * mandatoryEnvironmentReason; the backend removes what identifies the parent session. Relay's own
+ * variables are set afresh.
  */
 export function childEnv(spec: TurnSpec, scrub: (key: string) => boolean): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   /** What the loop below copied from the selection: a released name is delivered only if it was. */
   const copied = new Set<string>();
   const selected = spec.environment !== undefined ? { env: spec.environment, releasedNames: spec.environmentReleased ?? effectiveChildEnv(spec.config, spec.target.id).pass } : selectEnvironment(spec.target.id, spec.config, capturedRootEnvironment);
-  const credentials = scrubbedCredentials(spec.target.id, spec.config);
-  // What else would take the place of this target's stored login, when it signs in with that login.
-  const login = authFor(spec.config, spec.target.id) === "login" ? spec.target.loginEnv : undefined;
   for (const [k, v] of Object.entries(selected.env)) {
     if (v === undefined) continue;
     if (mandatoryEnvironmentReason(spec.target.id, spec.config, k, capturedRootEnvironment)) continue;
-    if (k.startsWith("RELAY_") && k !== "RELAY_CONFIG") continue;
-    if (credentials?.test(k)) continue;
-    if (hostSessionVariable(k, spec.config)) continue;
-    // Another family's CLI needs none of Claude's session/launch variables. Keep its config
-    // directory (nested Claude turns need the user's deny rules), but no parent identity or mode.
-    // Claude's own backend handles its auth/provider exceptions when Claude is the child.
-    if (spec.target.id !== "claude" && (k === "CLAUDECODE" || k.startsWith("CLAUDE_CODE_"))) continue;
-    // The root session's inbox, so that an agent does not find it by inheritance. Not a gate: on
-    // macOS the token is optional, and a session that prompts for permissions takes an unverified
-    // message from any process of the user's that reaches the socket (answers.md P-d).
-    if (k === "CLAUDE_CODE_MESSAGING_SOCKET" || k === "CLAUDE_CODE_MESSAGING_TOKEN") continue;
-    if (login?.test(k)) continue;
     if (scrub(k)) continue;
     env[k] = v;
     copied.add(k);

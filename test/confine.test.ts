@@ -4,8 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { confinement, confinementSummary } from "../dist/confine/index.js";
 import { scratchEnv, until } from "./helpers.ts";
+import { confinement, confinementSummary } from "../dist/confine/index.js";
 import { canonical, sandboxed, seatbeltLaunch, seatbeltProfile, SANDBOX_EXEC } from "../dist/confine/seatbelt.js";
 
 const macOS = process.platform === "darwin" && fs.existsSync(SANDBOX_EXEC);
@@ -1192,7 +1192,7 @@ test("seatbelt profile: the bridge secret's file is the turn's own: read by name
   }
 });
 
-test("seatbelt profile: rule precedence: every deny that must beat an operation-specific allow names that operation and comes after it, since a file-write* or file-read* deny does not override it (measured on macOS 27.0.1; design-token-store.md; review r_64e5a9ce)", () => {
+test("seatbelt profile: rule precedence: every deny that must beat an operation-specific allow names that operation and comes after it, since a file-write* or file-read* deny does not override it (measured on macOS 27.0.1; design-token-store.md; review r_64e5a9ce)", async () => {
   const s = scratch();
   try {
     const store = path.join(s.home, ".store");
@@ -1223,6 +1223,31 @@ test("seatbelt profile: rule precedence: every deny that must beat an operation-
       assert.match(precedenceViolations(profileRules(before, params)).join("\n"), /file-test-existence in \(allow file-test-existence\) is not overridden by \(deny file-read\* file-write\* \(subpath \(param "DENIED_/);
       const widened = profile + `(allow file-write-data (regex #"${TERMINALS}"))\n`;
       assert.match(precedenceViolations(profileRules(widened, params)).join("\n"), /unanalysed operation-specific allow: \(allow file-write-data \(regex/);
+    }
+    // With the shared never floor active (including authorityRoots exemptions for persistent state, bridge socket and bridge secret): still zero precedence violations.
+    const { resolveNeverPolicy } = await import("../dist/core/never-policy.js");
+    const { ensureRelaySocketsDir } = await import("../dist/confine/sockets.js");
+    const { harnessHome } = await import("../dist/core/config.js");
+    const brokerDir = fs.realpathSync(fs.mkdtempSync(path.join(ensureRelaySocketsDir(), "prec-")));
+    const persistentRoot = path.join(harnessHome(), "prec-run", "prec-node", "gemini");
+    try {
+      fs.mkdirSync(path.join(persistentRoot, ".cache"), { recursive: true, mode: 0o700 });
+      fs.chmodSync(persistentRoot, 0o700);
+      const bridgeSocket = path.join(brokerDir, "relay.sock");
+      const bridgeSecret = path.join(brokerDir, "bridge-secret");
+      fs.writeFileSync(bridgeSecret, "secret\n", { mode: 0o600 });
+      const floored = policy(s, {
+        neverPolicy: resolveNeverPolicy({}),
+        state: { home: "temp", persistent: { root: persistentRoot, writable: [".cache"] } },
+        bridgeSocket,
+        bridgeSecret,
+      });
+      const { profile: fp, params: fparams } = seatbeltProfile(floored);
+      assert.deepEqual(precedenceViolations(profileRules(fp, fparams)), [], "never-floored ACP profile has no precedence violations");
+      assert.equal(new Set(fparams.map(([k]) => k)).size, fparams.length, "every Seatbelt -D parameter name is unique");
+    } finally {
+      fs.rmSync(brokerDir, { recursive: true, force: true });
+      fs.rmSync(path.join(harnessHome(), "prec-run"), { recursive: true, force: true });
     }
     // A token file inside a path the profile protects would be writable there (file-write-data beats file-write*): refused.
     fs.mkdirSync(path.join(s.wt, ".claude"));

@@ -1,11 +1,11 @@
 // Registry-level settlement checks: no subprocesses, sockets or /Users/Shared harness required.
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 // Loaded for the scratch HOME every test file runs with (test guard); no harness is started.
-import "./helpers.ts";
 import { newInstance } from "../dist/core/caller.js";
 import { runDir, withDefaults } from "../dist/core/config.js";
 import { closeDbForTests, createRun, db, getNode, getTurn, insertNode, insertTurn, nodeTurns, updateNode, updateTurn } from "../dist/core/db.js";

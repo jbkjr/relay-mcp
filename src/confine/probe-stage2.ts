@@ -364,10 +364,16 @@ export async function planStage2Network(p: ProbePlanner, policy: ConfinementPoli
     const listener = await decoyListener(p, avoid, "0.0.0.0");
     connects.push({ port, listener }); ports.set(port, listener.port);
   }
+  // Bind the primary denied-TCP decoy before neverListeners so denied.port is always present
+  // in decoyPolicy.network.deniedTcp (even when port 22 is also in neverPolicy.ports).
+  const primaryDenied = real.deniedTcp.find((port) => !ports.has(port));
+  if (primaryDenied !== undefined) ports.set(primaryDenied, denied.port);
   // A never TCP port gets an owned listener too: refusal must come from the final floor.
   const neverListeners = new Map<number, Awaited<ReturnType<typeof decoyListener>>>();
   if (connects.length) for (const rule of policy.neverPolicy?.ports ?? []) {
-    if (rule.transport === "udp" || ports.has(rule.port)) continue;
+    if (rule.transport === "udp") continue;
+    if (rule.port === primaryDenied) { neverListeners.set(rule.port, denied); continue; }
+    if (ports.has(rule.port)) continue;
     const listener = await decoyListener(p, avoid);
     ports.set(rule.port, listener.port); neverListeners.set(rule.port, listener);
   }

@@ -131,7 +131,10 @@ function extras(existing: unknown, intended: unknown, prefix = ""): string[] {
     const name = prefix ? `${prefix}.${k}` : k;
     const known = isTable(intended) && Object.hasOwn(intended, k);
     const want = known ? (intended as Record<string, unknown>)[k] : undefined;
-    if (isTable(existing[k]) && (!known || isTable(want))) return extras(existing[k], want, name);
+    if (isTable(existing[k]) && (!known || isTable(want))) {
+      if (!known && !Object.keys(existing[k]).length) return [name];
+      return extras(existing[k], want, name);
+    }
     if (!known) return [name];
     return REWRITTEN.has(name) || sameData(existing[k], want) ? [] : [`${name} changed`];
   });
@@ -140,14 +143,14 @@ function extras(existing: unknown, intended: unknown, prefix = ""): string[] {
 export const ownNote = (command: unknown, older: boolean) =>
   command === LAUNCHER ? (older ? "an earlier form of relay's entry" : "relay's entry with other settings") : `relay registered from another checkout, ${command}`;
 
-/** Judges an entry held as data: Codex's table or the desktop app's JSON entry. */
-export function judge(existing: unknown, intended: Record<string, unknown>): Found {
+/** A migration rewrites even a matching entry, so it must account for every setting the edit would lose. */
+export function judge(existing: unknown, intended: Record<string, unknown>, opts: { rewrite?: boolean } = {}): Found {
   if (existing === undefined) return { state: "absent" };
   if (!isTable(existing) || !isRelayCommand(existing.command, existing.args)) {
     if (isTable(existing) && relayCommandIdentity(existing.command, existing.args) === "ambiguous") return { state: "foreign", note: ambiguousNote(existing.command) };
     return { state: "foreign", note: isTable(existing) && typeof existing.command === "string" ? `its command is ${existing.command}` : "it does not run a relay launcher" };
   }
-  if (sameData(managed(existing, intended), intended)) return { state: "identical" };
+  if (!opts.rewrite && sameData(managed(existing, intended), intended)) return { state: "identical" };
   const added = extras(existing, intended);
   if (added.length) return { state: "customised", extras: added };
   return { state: "own", note: ownNote(existing.command, !(existing.args as unknown[]).includes("--host")) };
@@ -331,6 +334,8 @@ export function note(run: Run, resource: string, c: Omit<Change, "at">): void {
     // Something already in place keeps the account of the run that put it there. A removal stays
     // on record, with what it saved, until something takes its place or the host is uninstalled.
     if (host && (c.action !== "kept" || !host.resources[resource] || host.resources[resource].action === "removed")) host.resources[resource] = change;
+    // Older records for an unchanged Codex block omitted the path uninstall needs.
+    else if (host && c.file && !host.resources[resource].file) host.resources[resource].file = c.file;
   }
   if (c.action === "kept") return;
   run.recorded = false;
@@ -603,6 +608,7 @@ export function planKit(run: Run, format: KitFormat, bin: string): Plan {
   const market = marketState(format, bin);
   const has = pluginInstalled(format, bin);
   let installed = has.installed;
+  const replacingMarket = market.state === "own" || market.state === "foreign";
   // A host keeps its own copy of the plugin. After an update of this checkout that copy is the
   // old skills, so a plugin whose version is not this checkout's is put in again; and so is one at
   // this version whose copy holds anything but this checkout's adapter (a release candidate respun
@@ -610,7 +616,7 @@ export function planKit(run: Run, format: KitFormat, bin: string): Plan {
   const mine = pluginVersion(format);
   const source = path.join(dir, "relay");
   const otherVersion = installed && has.version !== null && mine !== null && has.version !== mine;
-  const ours = otherVersion || !installed || market.state !== "identical" ? null : treeDigest(source);
+  const ours = run.verb === "install" && installed && !otherVersion && !replacingMarket ? treeDigest(source) : null;
   const theirs = ours === null ? null : treeDigest(has.copy);
   const otherContent = ours !== null && theirs !== ours;
   const stale = otherVersion || otherContent;
@@ -634,25 +640,26 @@ export function planKit(run: Run, format: KitFormat, bin: string): Plan {
   return {
     problems: market.state === "foreign" && !run.force ? [`${what} is not relay's (its source is ${market.source}), so relay will not replace it. If it should go, run this again with --force: what is there now is saved first.`] : [],
     apply() {
-      if (market.state === "identical" && stale) {
+      // A plugin can outlive its marketplace. Restore the source before refreshing that copy.
+      if (market.state === "absent") step(run, c.marketAdd(dir), "marketplace", { action: "added", what: `added ${what} (${dir})`, backup: null, undo: sh(c.marketRemove) });
+      if (replacingMarket) {
+        // Another checkout's marketplace, or with --force someone else's: the plugin that came from it goes with it.
+        const backup = saveJson(run, `${format.dir}-marketplace`, { what: `${what}, as it was before relay replaced it`, entry: market.raw });
+        if (installed) step(run, c.pluginRemove, "plugin", { action: "removed", what: `uninstalled the plugin ${PLUGIN} that came from ${market.source}`, backup: null, undo: sh(c.pluginAdd) });
+        step(run, c.marketRemove, "marketplace", { action: "removed", what: `removed ${what} (${market.source})`, backup, undo: market.state === "own" ? sh(c.marketAdd(market.source)) : null });
+        installed = false;
+        step(run, c.marketAdd(dir), "marketplace", { action: "replaced", what: `added ${what} (${dir})`, backup, undo: sh(c.marketRemove) });
+      } else if (stale) {
         if (copyNote) say(`# ${copyNote}, so it is put in again`);
         const why = copyNote ? `: ${copyNote}` : ` at version ${has.version}, to put in ${mine}`;
         step(run, c.pluginRemove, "plugin", { action: "removed", what: `uninstalled the plugin ${PLUGIN}${why}`, backup: null, undo: sh(c.pluginAdd) });
-        step(run, c.marketRemove, "marketplace", { action: "removed", what: `removed ${what} so that the host reads it afresh`, backup: null, undo: sh(c.marketAdd(dir)) });
-        step(run, c.marketAdd(dir), "marketplace", { action: "replaced", what: `added ${what} (${dir})`, backup: null, undo: sh(c.marketRemove) });
+        if (market.state === "identical") {
+          step(run, c.marketRemove, "marketplace", { action: "removed", what: `removed ${what} so that the host reads it afresh`, backup: null, undo: sh(c.marketAdd(dir)) });
+          step(run, c.marketAdd(dir), "marketplace", { action: "replaced", what: `added ${what} (${dir})`, backup: null, undo: sh(c.marketRemove) });
+        }
         installed = false;
       } else if (market.state === "identical") {
         note(run, "marketplace", { action: "kept", what: `${what} already points at ${dir}`, backup: null, undo: sh(c.marketRemove) });
-      } else {
-        let backup: string | null = null;
-        if (market.state !== "absent") {
-          // Another checkout's marketplace, or with --force someone else's: the plugin that came from it goes with it.
-          backup = saveJson(run, `${format.dir}-marketplace`, { what: `${what}, as it was before relay replaced it`, entry: market.raw });
-          if (installed) step(run, c.pluginRemove, "plugin", { action: "removed", what: `uninstalled the plugin ${PLUGIN} that came from ${market.source}`, backup: null, undo: sh(c.pluginAdd) });
-          step(run, c.marketRemove, "marketplace", { action: "removed", what: `removed ${what} (${market.source})`, backup, undo: market.state === "own" ? sh(c.marketAdd(market.source)) : null });
-          installed = false;
-        }
-        step(run, c.marketAdd(dir), "marketplace", { action: market.state === "absent" ? "added" : "replaced", what: `added ${what} (${dir})`, backup, undo: sh(c.marketRemove) });
       }
       if (installed) note(run, "plugin", { action: "kept", what: `the plugin ${PLUGIN} was already installed in ${format.hostName}`, backup: null, undo: sh(c.pluginRemove) });
       else step(run, c.pluginAdd, "plugin", { action: "added", what: `installed the plugin ${PLUGIN} in ${format.hostName}`, backup: null, undo: sh(c.pluginRemove) });

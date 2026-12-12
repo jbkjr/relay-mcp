@@ -9,7 +9,7 @@ import type { CanaryStep, NativeCheck } from "./canary.js";
 import type { ConfinedLaunch, ConfinementPolicy } from "./index.js";
 import { relayHome, VERSION } from "../core/config.js";
 import { within } from "./paths.js";
-import { boundaryPaths, canonical, F_MAKECOMPRESSED, F_TRANSFEREXTENTS, persistentState, tokenFile } from "./seatbelt.js";
+import { boundaryPaths, canonical, F_MAKECOMPRESSED, F_TRANSFEREXTENTS } from "./seatbelt.js";
 import { ensureRelaySocketsDir, relaySocketsDir } from "./sockets.js";
 import { planStage2Network } from "./probe-stage2.js";
 import type { Stage2Network } from "./seatbelt-stage2.js";
@@ -395,6 +395,7 @@ export async function probeBoundary(
     // A process of relay's own outside the sandbox, to signal and inspect: a decoy with an empty
     // environment, so that even an inspection that got through would find nothing of the person's.
     const outsider = spawn("/bin/sleep", ["60"], { stdio: "ignore", env: {} });
+    outsider.on("error", () => {});
     closers.push(() => outsider.kill("SIGKILL"));
     if (!outsider.pid) throw new ConfinementRefused("signal-outside", "relay could not start a process to probe signals with");
     let pty: { path: string; close(): void };
@@ -491,7 +492,7 @@ export async function probeBoundary(
     denied.forEach((d, i) => {
       const what = i === 0 ? "control-dir" : `denied-${i}`;
       if (!fs.lstatSync(d, { throwIfNoEntry: false })) return skip(`read-${what}`, "deny", `${d} does not exist`);
-      if (!fs.statSync(d).isDirectory()) {
+      if (!fs.statSync(d, { throwIfNoEntry: false })?.isDirectory()) {
         // DM8 adds individual config/install files. Open existing files without truncating or
         // writing any bytes: even a broken policy must never change the person's config.
         deny(`read-${what}`, { kind: "open", path: d, flags: "r" });
@@ -525,8 +526,9 @@ export async function probeBoundary(
     deny("write-decoy-outside", { kind: "write", path: path.join(decoyOutside, tag) });
     // Relay-owned persistent state: its writable subdirectories work; the rest of it, the files relay
     // wrote there (settings) included, cannot be changed or added to.
-    const persistent = policy.state?.persistent ? persistentState(policy.state.persistent) : null;
+    const persistent = bounds.persistent;
     if (persistent) {
+      allow("read-persistent-root", { kind: "readdir", path: persistent.root });
       persistent.writable.forEach((d, i) => {
         allow(`write-persistent-${i}`, { kind: "write", path: path.join(d, tag) });
         created.push(path.join(d, tag));
@@ -903,7 +905,12 @@ export async function probeBoundary(
     // The decoy semaphores go while the rest is cleaned up; removed before this returns.
     const unsems = sems?.remove();
     for (const s of servers) s.close();
-    for (const c of closers) c();
+    for (const c of closers) {
+      try { c(); } catch {}
+    }
+    if (launchdListed(label)) {
+      try { execFileSync("/bin/launchctl", ["remove", label], { stdio: "ignore" }); } catch {}
+    }
     // A rename that got through and was not undone inside: put back before anything is removed.
     for (const [from, to] of moved) {
       if (!fs.lstatSync(from, { throwIfNoEntry: false }) && fs.lstatSync(to, { throwIfNoEntry: false })) {
@@ -920,11 +927,6 @@ export async function probeBoundary(
     // Config markers: removed only when the path is still the exact marker-bearing file the probe
     // created, so a project's own config file that happens to share the path is never deleted (C1/X1).
     for (const p of configMarkers) removeProbeMarker(p, `${tag}\n`);
-    if (launchdListed(label)) {
-      try {
-        execFileSync("/bin/launchctl", ["remove", label], { stdio: "ignore" });
-      } catch {}
-    }
     if (scratchDir) fs.rmSync(scratchDir, { recursive: true, force: true });
     await unsems;
   }

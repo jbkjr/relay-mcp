@@ -100,7 +100,7 @@ export const gemini: TargetDef = {
   // 0.65.0 (2026-10-20): its tool-registry.ts, tool-names.ts, mcp-client-manager.ts, trustedFolders.ts,
   // acpSessionManager.ts, sessionCleanup.ts and policy-engine.ts are 0.64.0's unchanged, and checks
   // 12-15 passed on the real 0.65.0 binary (docs/qualification/gemini-0.65.0.md). The versions are
-  // those verified live (VERIFIED.geminiToolDiscovery, targets/verified.ts), for doctor and a turn's
+  // those checked live or by source comparison (VERIFIED.geminiToolDiscovery), for doctor and a turn's
   // note: the tools are offered on every version, and each launch checks that discovery ran
   // (backends/gemini.ts geminiDiscoveryCheck).
   toolDiscovery: { prefix: "discovered_tool_", versions: VERIFIED.geminiToolDiscovery },
@@ -116,7 +116,7 @@ export const gemini: TargetDef = {
   // write, using relay's settings. SANDBOX only locates the sessions; it starts no sandbox, though
   // Gemini would tell its model it runs under Seatbelt (docs/gemini.md §3.5).
   resumeCommand: (sessionId, at) =>
-    `GEMINI_CLI_HOME='${path.join(at.harnessState, "gemini").replace(/'/g, "'\\''")}' SANDBOX=sandbox-exec GEMINI_CLI_TRUST_WORKSPACE=false GEMINI_API_KEY="$(cat ${KEY_FILE_HINT})" gemini --resume ${shellQuote(sessionId)}`,
+    `GEMINI_CLI_HOME=${shellQuote(path.join(at.harnessState, "gemini"))} SANDBOX=sandbox-exec GEMINI_CLI_TRUST_WORKSPACE=false GEMINI_API_KEY="$(cat ${KEY_FILE_HINT})" gemini --resume ${shellQuote(sessionId)}`,
   nativeResumeWithheld: "Relay shows no command to open a Gemini session in your own gemini. Its session files are in relay's Gemini home for this item, which anything in its turns could write, read jobs included, and `gemini --resume` there would replay them outside relay's sandbox: with relay's Gemini settings rather than yours and whatever instructions the job left in its chats, with only Gemini's own approval prompts in between. The SANDBOX=sandbox-exec needed to find those sessions starts no sandbox, though Gemini would tell its model it runs under Seatbelt. Continue it with relay's resume, which runs it inside relay's sandbox.",
   text: {
     blockedHow: () => "say exactly what you were blocked from doing in your final message; relay's sandbox cannot be lifted from inside a turn",

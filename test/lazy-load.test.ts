@@ -48,9 +48,9 @@ test("a module every server needs that is missing stops relay mcp at start, nami
 });
 
 test("the module for a Codex host's registration is loaded only for a Codex client, and one that fails to load stops that server, naming it", async () => {
-  const cli = brokenCopy(path.join("hosts", "codex.js"));
-  const exchange = (clientName: string) => new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-    const child = spawn(process.execPath, [cli, "mcp"], { stdio: ["pipe", "pipe", "pipe"] });
+  const cli = brokenCopy(path.join("hosts", "codex-registration.js"));
+  const exchange = (clientName: string, program = cli) => new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+    const child = spawn(process.execPath, [program, "mcp"], { stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "", stderr = "";
     child.stdout.on("data", (d) => { stdout += d; if (stdout.includes('"id":2}')) child.stdin.end(); });
     child.stderr.on("data", (d) => (stderr += d));
@@ -64,9 +64,11 @@ test("the module for a Codex host's registration is loaded only for a Codex clie
   });
   const claude = await exchange("claude-code");
   assert.match(claude.stdout, /^\{"result":\{"tools":\[.*"id":2\}$/m, claude.stderr);
+  const noInstaller = await exchange("codex-mcp-client", brokenCopy(path.join("hosts", "codex.js")));
+  assert.match(noInstaller.stdout, /"tools":\[/, noInstaller.stderr);
   const codex = await exchange("codex-mcp-client");
   assert.equal(codex.code, 1, codex.stderr);
-  assert.match(codex.stderr, /hosts\/codex\.js/);
+  assert.match(codex.stderr, /hosts\/codex-registration\.js/);
   assert.doesNotMatch(codex.stdout, /"id":2\}/, "it lists no tools without it");
 });
 

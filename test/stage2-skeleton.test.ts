@@ -1,6 +1,6 @@
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import "./helpers.ts";
 import { localModeInterlock, rawNetworkGrantProblem, stage2Enabled, STAGE2_FLAG_ENV } from "../dist/core/raw-network.js";
 import { stage2Wanted, turnConfinement } from "../dist/backends/codex-stage2.js";
 import { withDefaults } from "../dist/core/config.js";

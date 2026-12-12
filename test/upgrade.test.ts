@@ -498,17 +498,35 @@ boxed("build stamp: doctor reports the commit dist/ was built from, and warns wh
   const built = git("rev-parse", "HEAD");
   const stamp = () => spawnSync(process.execPath, [path.join(co, "scripts", "stamp-build.mjs")], { env, encoding: "utf8" });
   const doctor = () => spawnSync(process.execPath, [path.join(co, "dist", "cli.js"), "doctor"], { env, encoding: "utf8" }).stdout;
+  // Other doctor checks may fail on this minimal checkout. Only a clean, matching
+  // build may produce the machine-readable acknowledgment the release scripts require.
+  const check = (sha: string) => spawnSync(process.execPath, [path.join(co, "dist", "cli.js"), "doctor", "--require-build", sha], { env, encoding: "utf8" });
   assert.equal(stamp().status, 0);
   const info = JSON.parse(fs.readFileSync(path.join(co, "dist", "build-info.json"), "utf8"));
   assert.equal(info.commit, built);
   assert.equal(info.dirty, false);
+  assert.ok(check(built).stdout.split("\n").includes(`relay-build-match=${built}`));
+  assert.doesNotMatch(doctor(), /relay-build-match=/);
+  assert.equal(check("short").status, 2);
+  assert.doesNotMatch(check("a".repeat(40)).stdout, /relay-build-match=/);
   assert.match(doctor(), new RegExp(`build\\s+built from ${built} on \\S+, the checkout's HEAD\\n`));
 
   // The checkout moves on (a pull, a fast-forward) and dist/ is not rebuilt.
+  git("config", "status.showUntrackedFiles", "no");
   fs.writeFileSync(path.join(co, "NEW"), "x");
+  assert.equal(stamp().status, 0);
+  const stampFile = path.join(co, "dist", "build-info.json");
+  assert.equal(JSON.parse(fs.readFileSync(stampFile, "utf8")).dirty, true, "count untracked files even if git status normally hides them");
+  assert.doesNotMatch(check(built).stdout, /relay-build-match=/);
+  fs.writeFileSync(stampFile, JSON.stringify({ ...info, dirty: null }));
+  assert.doesNotMatch(check(built).stdout, /relay-build-match=/);
+  assert.match(doctor(), /build\s+built from \S+ with unknown working tree status on /);
+  fs.writeFileSync(stampFile, JSON.stringify(info));
   git("add", "NEW");
   git("commit", "-q", "-m", "moved on");
   const head = git("rev-parse", "HEAD");
+  assert.doesNotMatch(check(built).stdout, /relay-build-match=/);
+  assert.doesNotMatch(check(head).stdout, /relay-build-match=/);
   assert.match(doctor(), new RegExp(`build\\s+WARNING: built from ${built} on \\S+, but the checkout is now at ${head}, so the code running is not what the checkout holds\\. Rebuild: cd .*checkout && npm ci && npm run build`));
 
   // Built from a tree with changes not in the commit: said so.

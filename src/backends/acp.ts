@@ -254,7 +254,6 @@ export function secretSafeLog(log: AgentLog, secrets: readonly string[]): AgentL
       for (const s of list) {
         for (let i = stream.indexOf(s, Math.max(0, before - s.length + 1)); i !== -1; i = stream.indexOf(s, i + 1)) found.push([origin + i, origin + i + s.length]);
       }
-      found.sort((x, y) => x[0] - y[0]);
       queue.push({ m, line, start: total, end: total + text.length, text });
       total += text.length;
       tail = span > 0 ? stream.slice(-span) : "";
@@ -526,7 +525,7 @@ function resolveBin(bin: string, env: NodeJS.ProcessEnv): string | null {
     return ok(p) ? fs.realpathSync(p) : null;
   }
   for (const dir of (env.PATH ?? "").split(path.delimiter)) {
-    if (!dir) continue;
+    if (!dir || !path.isAbsolute(dir)) continue;
     const p = path.join(dir, bin);
     if (ok(p)) return fs.realpathSync(p);
   }
@@ -579,7 +578,7 @@ function connect(command: string, args: string[], cwd: string, env: NodeJS.Proce
     for (const w of waiting.values()) w.reject(closed);
     waiting.clear();
   };
-  child.on("close", () => rejectPending(new Error("the agent exited")));
+  child.on("close", () => rejectPending(Object.assign(new Error("the agent exited"), { exited: true })));
   return {
     child, pid: child.pid ?? -1, send,
     disconnect: () => rejectPending(new Error("relay disconnected the agent after cleanup was refused")),
@@ -668,6 +667,7 @@ const CONFINED_PAUSE_MS = 100;
  * a fixed 100 ms pause after it was mostly spent waiting on a process that was already confined.
  */
 export async function awaitConfined(confined: (pid: number) => boolean, pid: number, waitMs = CONFINED_WAIT_MS): Promise<boolean> {
+  if (pid <= 1) return false;
   const until = Date.now() + waitMs;
   for (let pause = 5; ; pause = Math.min(pause * 2, CONFINED_PAUSE_MS)) {
     if (confined(pid)) return true;
@@ -748,7 +748,7 @@ async function confinedLaunch(spec: TurnSpec, bin: string, args: string[], state
     if (!online) {
       proxy = await openTurnProxy({
         neverPolicy: spec.neverPolicy,
-        allow: [...hosts], logFile: proxyLog, label: `${spec.markers.nodeId}/${spec.relay?.turnId ?? "-"}`,
+        allow: [...hosts], logFile: proxyLog, label: `${spec.markers.nodeId}/${turnId ?? "-"}`,
         onDecision: (d) => (sink ? sink(d) : decisions.push(d)),
       });
     }
@@ -764,10 +764,15 @@ async function confinedLaunch(spec: TurnSpec, bin: string, args: string[], state
     // Wrapped for this turn and probed under exactly that confinement (turn-probe.ts).
     const checkedSandbox = { ...sandbox, wrap: (p: Parameters<typeof sandbox.wrap>[0], command: string, argv: string[]) => {
       const wrapped = sandbox.wrap(p, command, argv);
-      const complete = { ...spec.environment, ...wrapped.env };
-      const problem = endpointProblem(spec.target.id, complete);
-      if (problem) throw new Error(problem);
-      spec.checkEnvironment?.(complete);
+      // Only validate the real turn's launch wrap, not decoy-policy wraps used by probeBoundary:
+      // confine/index.ts prepareLaunch passes the exact `policy` object here while probeBoundary
+      // constructs fresh decoy ConfinementPolicy objects.
+      if (p === policy) {
+        const complete = { ...spec.environment, ...wrapped.env };
+        const problem = endpointProblem(spec.target.id, complete);
+        if (problem) throw new Error(problem);
+        spec.checkEnvironment?.(complete);
+      }
       return wrapped;
     } };
     const { launch: wrapped, probes } = await probe(checkedSandbox, policy, bin, args, spec.signal, spec.environment);
@@ -851,7 +856,7 @@ async function startScopedAcpTurn(spec: TurnSpec, profile: AcpProfile): Promise<
   if (endpoint) throw new Error(`${endpoint}.`);
 
   if (spec.signal?.aborted) throw new Error(`the turn was stopped while relay was starting ${name}`);
-  const state = profile.prepareState?.(spec) ?? { stateDirs: [], keychain: false };
+  const state = profile.prepareState?.({ ...spec, environment: env }) ?? { stateDirs: [], keychain: false };
   let launched: Launch;
   /** The profile's own secrets (PreparedState.secrets) cut out; core/secrets.ts redact cuts what relay knows of the turn and its environment. */
   let cutSecrets: (text: string) => string;
@@ -870,11 +875,11 @@ async function startScopedAcpTurn(spec: TurnSpec, profile: AcpProfile): Promise<
       throw new Error(`${added}.`);
     }
   } catch (err) {
-    state.cleanup?.();
+    try { state.cleanup?.(); } catch {}
     throw err;
   }
 
-  const { log: agentLog, warnings: logWarnings } = openAgentLog(spec.logPath);
+  const { log: agentLog, warnings: logWarnings } = openAgentLog(spec.logPath, { env });
   // A turn with secrets keeps one split across streamed text chunks out of its log (secretSafeLog).
   const log = secretSafeLog(agentLog, streamSecretValues(state.secrets ?? [], env, state.env));
   /** What the proxy, the broker and the sandbox report before the log's header is written: held, in the order it came, for after it. */
@@ -985,7 +990,7 @@ async function startScopedAcpTurn(spec: TurnSpec, profile: AcpProfile): Promise<
   };
   const modeNow = (): string | undefined => {
     const o = optionFor("mode");
-    return current.mode ?? (typeof o?.[1].currentValue === "string" ? o[1].currentValue : undefined);
+    return typeof o?.[1].currentValue === "string" ? o[1].currentValue : current.mode;
   };
   const takeSession = (res: any) => {
     if (typeof res?.modes?.currentModeId === "string") current.mode = res.modes.currentModeId;
@@ -1048,7 +1053,7 @@ async function startScopedAcpTurn(spec: TurnSpec, profile: AcpProfile): Promise<
     };
     pending.set(m.id!, () => reply(false, "the turn is over"));
     if (outcome || cancelled) return reply(false, "the turn is over");
-    if (p.sessionId !== sessionId) return reply(false, "not this turn's session");
+    if (typeof sessionId !== "string" || p.sessionId !== sessionId) return reply(false, "not this turn's session");
     const update = p.toolCall && typeof p.toolCall === "object" ? (p.toolCall as Record<string, unknown>) : {};
     const id = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
     const call = mergeToolCall(id ? calls.get(id) : undefined, { ...update, toolCallId: id ?? "(none)" });
@@ -1114,19 +1119,37 @@ async function startScopedAcpTurn(spec: TurnSpec, profile: AcpProfile): Promise<
         break;
       }
       case "current_mode_update":
-        if (typeof u.currentModeId === "string") current.mode = u.currentModeId;
+        if (typeof u.currentModeId === "string") {
+          current.mode = u.currentModeId;
+          for (const [key, option] of current.options) if (option.category === "mode") current.options.set(key, { ...option, currentValue: current.mode });
+        }
         break;
-      case "config_option_update":
+      case "config_option_update": {
+        const hadModelOpt = Boolean(optionFor("model"));
+        const hadModeOpt = Boolean(optionFor("mode"));
         takeOptions(u.configOptions);
-        current.model = typeof optionFor("model")?.[1].currentValue === "string" ? optionFor("model")![1].currentValue as string : undefined;
-        break;
+        const nextModelOpt = optionFor("model");
+        if (hadModelOpt || nextModelOpt) {
+          current.model = typeof nextModelOpt?.[1].currentValue === "string" ? nextModelOpt[1].currentValue : undefined;
+        }
+        const nextModeOpt = optionFor("mode");
+        if (hadModeOpt || nextModeOpt) {
+          current.mode = typeof nextModeOpt?.[1].currentValue === "string" ? nextModeOpt[1].currentValue : undefined;
+        }
+        if (verified && (hadModelOpt || nextModelOpt)) {
+          const next = modelNow();
+          if (pinned && next !== model) switchedModel(next);
+          served(next);
+        }
+        return;
+      }
       // Not in ACP v1, but a model report all the same where an agent sends one.
       case "current_model_update":
         current.model = typeof u.currentModelId === "string" ? u.currentModelId : undefined;
         for (const [key, option] of current.options) if (option.category === "model") current.options.set(key, { ...option, currentValue: current.model });
         break;
     }
-    if (verified && (u.sessionUpdate === "current_model_update" || u.sessionUpdate === "config_option_update")) {
+    if (verified && u.sessionUpdate === "current_model_update") {
       // Only away from a model relay pinned is a switch: under "auto" or no model, a model reported
       // mid-turn is what was chosen (design-family-steering.md §2.9), recorded as any report is.
       const next = modelNow();
@@ -1182,7 +1205,7 @@ async function startScopedAcpTurn(spec: TurnSpec, profile: AcpProfile): Promise<
     denialStream?.close();
     log.end();
     await launched.close().catch(() => {});
-    state.cleanup?.();
+    try { state.cleanup?.(); } catch {}
     throw new Error(`the turn was stopped while relay was starting ${name}`);
   }
   let started: Rpc;
@@ -1195,28 +1218,39 @@ async function startScopedAcpTurn(spec: TurnSpec, profile: AcpProfile): Promise<
         // answers at once, so that an agent never waits on a request nobody will serve.
         return rpc.send({ id: m.id, error: { code: METHOD_NOT_FOUND, message: `relay does not provide ${m.method}` } });
       }
-      if (m.method === "session/update" && m.params?.sessionId === sessionId && m.params?.update) onUpdate(m.params.update);
+      if (m.method === "session/update" && typeof sessionId === "string" && m.params?.sessionId === sessionId && m.params?.update) onUpdate(m.params.update);
     }, cutSecrets);
-  } finally {
-    // Before anything the harness or a stream sends can be read: those come in later events.
+  } catch (err) {
     writeHeader();
+    denialStream?.close();
+    log.end();
+    await launched.close().catch(() => {});
+    try { state.cleanup?.(); } catch {}
+    throw err;
   }
+  // Before anything the harness or a stream sends can be read: those come in later events.
+  writeHeader();
   const rpc = started;
   // Kept in the log a whole line at a time, so that a line split across reads stays one line, and
   // redacted a whole line at a time: the tail quoted in an error is made of redacted lines only.
-  let errLine = "";
+  const errParts: string[] = [];
   const logErr = (text: string) => {
     if (!text) return;
     const clean = cutSecrets(text);
     stderrTail.write(clean + "\n");
     if (!log.writableEnded) log.write(clean.replace(/^/gm, "[stderr] ") + "\n");
   };
-  rpc.child.stderr!.on("data", (chunk: Buffer) => {
-    errLine += chunk.toString();
-    const cut = errLine.lastIndexOf("\n");
+  rpc.child.stderr!.setEncoding("utf8");
+  rpc.child.stderr!.on("data", (chunk: string) => {
+    const cut = chunk.lastIndexOf("\n");
     if (cut >= 0) {
-      logErr(errLine.slice(0, cut));
-      errLine = errLine.slice(cut + 1);
+      const full = errParts.length ? errParts.join("") + chunk.slice(0, cut) : chunk.slice(0, cut);
+      errParts.length = 0;
+      const tail = chunk.slice(cut + 1);
+      if (tail) errParts.push(tail);
+      logErr(full);
+    } else if (chunk) {
+      errParts.push(chunk);
     }
   });
   watch = watchProcess(rpc.pid);
@@ -1227,22 +1261,12 @@ async function startScopedAcpTurn(spec: TurnSpec, profile: AcpProfile): Promise<
     // anything it left running would otherwise keep using (review r_7feaed80 C3).
     void launched.revoke();
     const unseenMs = watch.stop();
-    if (!outcome) {
-      // The tail of complete lines and whatever came after the last line break, quoted together:
-      // cleaned as the tail's lines are (diagnosticTail), each part after this profile's redaction,
-      // and cut to the tail's bound.
-      const quoted = diagnosticTail(STDERR_TAIL);
-      quoted.write(stderrTail.text() + cutSecrets(errLine));
-      outcome = cancelled
-        ? { status: "interrupted", error: "cancelled" }
-        : fail(`${name} exited (code ${code}) before the turn finished${initialized ? "" : `, before relay could check its login (a harness that is not signed in can stop there). ${profile.login.how}`}. ${quoted.text().trim().split("\n").slice(-3).join(" ")}`.trim());
-    }
     for (const answer of pending.values()) answer();
     pending.clear();
     // Whatever the agent started may be holding its output open. The streams get a moment to
     // drain and are then closed, so that neither the turn nor this worker waits on them.
     rpc.child.stdin!.end();
-    if (groupRefused) rpc.disconnect();
+    if (groupRefused || rpc.pid <= 1) rpc.disconnect();
     else {
       // Cleared once the streams have closed, so that it does not keep the worker alive for a second after its last turn.
       let drained: NodeJS.Timeout | undefined;
@@ -1251,7 +1275,18 @@ async function startScopedAcpTurn(spec: TurnSpec, profile: AcpProfile): Promise<
     }
     rpc.child.stdout?.destroy();
     rpc.child.stderr?.destroy();
-    logErr(errLine);
+    const trailingErr = errParts.join("");
+    errParts.length = 0;
+    logErr(trailingErr);
+    if (!outcome) {
+      // The tail of complete lines (with any trailing partial line already flushed into stderrTail),
+      // quoted and cut to the tail's bound.
+      const quoted = diagnosticTail(STDERR_TAIL);
+      quoted.write(stderrTail.text());
+      outcome = cancelled
+        ? { status: "interrupted", error: "cancelled" }
+        : fail(`${name} exited (code ${code}) before the turn finished${initialized ? "" : `, before relay could check its login (a harness that is not signed in can stop there). ${profile.login.how}`}. ${quoted.text().trim().split("\n").slice(-3).join(" ")}`.trim());
+    }
     log.end();
     // The turn is over only when nothing of the agent is left: children can outlive the leader.
     if (!groupRefused && rpc.pid > 1) groupRefused = !await drainGroup(rpc.pid);
@@ -1262,12 +1297,16 @@ async function startScopedAcpTurn(spec: TurnSpec, profile: AcpProfile): Promise<
     const survivors = groupRefused ? [rpc.pid, ...watch.procs().map(p => p.pid)] : await stopProcs(watch.procs());
     denialStream?.close();
     await launched.close().catch(() => {});
-    state.cleanup?.();
+    try {
+      state.cleanup?.();
+    } catch (err) {
+      notes.push(`relay could not clean up temporary state for ${name}: ${(err as Error).message}`);
+    }
     // The login store as the turn left it (a stated downgrade): an exchange of two names can put a link
     // or a directory at the token's name, which no rule can tell from a rename (review r_75bf1f48).
     // Quarantine outside the sandbox before reporting, so a later personal harness cannot follow it.
     // Standalone turns have no registry turn id; give them a unique id as well.
-    const turn = String(spec.relay?.turnId ?? crypto.randomUUID());
+    const turn = String(spec.turnId ?? spec.relay?.turnId ?? crypto.randomUUID());
     const component = (s: string) => {
       if (!/^[A-Za-z0-9_-]+$/.test(s)) throw new Error(`invalid quarantine identity: ${JSON.stringify(s)}`);
       return s;
@@ -1302,6 +1341,7 @@ async function startScopedAcpTurn(spec: TurnSpec, profile: AcpProfile): Promise<
   rpc.child.on("exit", (code) => void settle(code));
 
   (async () => {
+    if (rpc.pid <= 1) return;
     // What the launch must confirm about the running process (relay's sandbox) comes first.
     const unconfined = await launched.verify(rpc.pid);
     if (unconfined) return finish(fail(unconfined));
@@ -1445,7 +1485,10 @@ async function startScopedAcpTurn(spec: TurnSpec, profile: AcpProfile): Promise<
     if (stop === "end_turn") finish({ status: "ok" });
     else if (stop === "cancelled" || cancelled) finish({ status: "interrupted", error: "cancelled" });
     else finish(fail(`${name}'s turn ended with ${JSON.stringify(stop ?? null)}${stop === "refusal" ? " (the model refused)" : stop === "max_tokens" || stop === "max_turn_requests" ? " (it ran out of room before finishing)" : ""}.`));
-  })().catch((err: Error) => finish(cancelled ? { status: "interrupted", error: "cancelled" } : fail(`${name} over ACP: ${err.message}`)));
+  })().catch((err: Error & { exited?: boolean }) => {
+    if (err.exited && !cancelled) return;
+    finish(cancelled ? { status: "interrupted", error: "cancelled" } : fail(`${name} over ACP: ${err.message}`));
+  });
 
   const cancel = async () => {
     if (cancelled || rpc.pid <= 1) { await done; return; }

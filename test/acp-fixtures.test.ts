@@ -1,4 +1,5 @@
 // Host-side fixture wiring only: no sandbox-exec, harness or relay worker is started here.
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -6,7 +7,6 @@ import os from "node:os";
 import path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
-import "./helpers.ts";
 import { boundaryProbe, setBoundaryProbeForTests } from "../dist/confine/turn-probe.js";
 
 test("ACP fixture: the slow probe reaches only the test worker and aborts before wrapping a harness", async () => {

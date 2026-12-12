@@ -65,7 +65,7 @@ test("stage2 pin: launcher symlink resolves to candidate and its adjacent code-m
   assert.equal(fs.statSync(host).mode & 0o777, 0o755, "input stays untouched");
 });
 
-for (const version of ["0.164.0", "0.166.0", "0.167.0", "0.167.2", "0.170.0"]) test(`stage2 pin: ${version} feature policy stays with the validated executable after current changes`, (t) => {
+for (const version of ["0.164.0", "0.166.0", "0.167.0", "0.167.2", "0.170.0", "0.176.0"]) test(`stage2 pin: ${version} feature policy stays with the validated executable after current changes`, (t) => {
   const { root, bin } = scratch(t);
   const pin = stageQualificationPin({ scratch: root, bin, version });
   const config = pinModule.freezeCodexConfig(withDefaults({ targets: { codex: pin } }));
@@ -90,6 +90,11 @@ for (const version of ["0.164.0", "0.166.0", "0.167.0", "0.167.2", "0.170.0"]) t
   for (const f of ["code_mode_host_grpc", "untrusted_as_tool_output", "incremental_tools_legacy"]) {
     assert.equal(Object.hasOwn(plan.features, f), from("0.170.0"), `${version} ${f}`);
     assert.equal(plan.c.includes(`features.${f}=false`), from("0.170.0"), `${version} ${f}`);
+  }
+  // Default on from 0.176.0: pinned off there, never required of an older version.
+  for (const f of ["mcp_connection_sharing", "mcp_lazy_stdio_startup", "model_catalog_lookup"]) {
+    assert.equal(Object.hasOwn(plan.features, f), from("0.176.0"), `${version} ${f}`);
+    assert.equal(plan.c.includes(`features.${f}=false`), from("0.176.0"), `${version} ${f}`);
   }
   assert.throws(() => pinModule.freezeCodexConfig(withDefaults({ targets: { codex: pin } })), /no valid qualified pin/);
 });

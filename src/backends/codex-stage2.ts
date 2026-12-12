@@ -14,10 +14,7 @@ import { codexPinVersion } from "./codex-pin.js";
 import { ensurePrivateRoot, privateStateRoot } from "../confine/private-root.js";
 import { privateTurnTemp } from "../confine/turn.js";
 import { spawnFound } from "../core/executables.js";
-
-// Wire names shared with broker-http.ts (§8.4). Kept here too so BC can build before BA lands.
-const BROKER_SERVER_NAME = "relay_tools";
-const BROKER_TOKEN_ENV = "RELAY_BROKER_TOKEN";
+import { BROKER_SERVER_NAME, BROKER_TOKEN_ENV } from "../confine/broker-names.js";
 
 /**
  * Stage 2's admission gates, Codex settings, readback and accounting (docs/codex-confinement-design.md
@@ -119,13 +116,22 @@ export const STAGE2_FEATURES_OFF: readonly string[] = [
  * (STAGE2_FEATURES_OFF_0170). None adds a tool or a host action, and each is pinned off to keep
  * the qualified 0.167.2's behaviour rather than admitted. 0.170.0 also marks
  * `plugin_discovery_prefetch` removed: config ignores it and the list reports it off, so its pin
- * still reads back. */
+ * still reads back.
+ *
+ * 0.176.0 turns on by default seventeen more features (STAGE2_FEATURES_OFF_0176 plus
+ * `daemon_updates`, which `FeaturesToml::entries()` strips before applying overrides so it cannot
+ * be pinned off via `-c` and joins STAGE2_FEATURES_ALLOWED_ON alongside `daemon_auto_start`). The
+ * sixteen pinnable ones are pinned off from 0.176.0: `mcp_connection_sharing`,
+ * `mcp_shared_repl_cwd` and `mcp_lazy_stdio_startup` keep per-session eager MCP startup with no
+ * local stdio discovery/pooling; `model_catalog_lookup` keeps `list_agent_models` off; the rest
+ * keep 0.170.0's behaviour. 0.176.0 marks `code_mode_host_grpc` removed (still listed off). */
 export function stage2FeaturesOff(version: readonly number[]): readonly string[] {
   let off = atLeast(version, [0, 166, 0])
     ? [...STAGE2_FEATURES_OFF, "plugin_discovery_prefetch", "prediction_preserve_parent_tools"]
     : STAGE2_FEATURES_OFF;
   if (atLeast(version, [0, 167, 2])) off = [...off, "incremental_tools_legacy_gcp"];
-  return atLeast(version, [0, 170, 0]) ? [...off, ...STAGE2_FEATURES_OFF_0170] : off;
+  if (atLeast(version, [0, 170, 0])) off = [...off, ...STAGE2_FEATURES_OFF_0170];
+  return atLeast(version, [0, 176, 0]) ? [...off, ...STAGE2_FEATURES_OFF_0176] : off;
 }
 
 /**
@@ -159,6 +165,30 @@ export const STAGE2_FEATURES_OFF_0170: readonly string[] = [
   "retain_client_tool_outputs", "unified_image_budget", "untrusted_as_tool_output",
 ];
 
+/**
+ * Features Codex 0.176.0 turns on by default, pinned off from 0.176.0 (source at rust-v0.176.0):
+ * - `mcp_connection_sharing`: enables `McpClientConfig.discover_local_stdio` (core/src/config/mod.rs:2157)
+ *   and cross-session `McpConnectionPool` sharing (codex-mcp/src/connection_manager.rs:718-818). Must stay off.
+ * - `mcp_shared_repl_cwd`: applies `mcp_launch_cwds` to stdio servers when `mcp_connection_sharing` is on
+ *   (core/src/config/mod.rs:2091-2146). Pinned off alongside `mcp_connection_sharing`.
+ * - `mcp_lazy_stdio_startup`: switches non-subagent MCP startup policy to `DeferCachedStdio`
+ *   (core/src/session/mcp_runtime.rs:409-419). Pinned off to keep `McpStartupPolicy::Eager`.
+ * - `model_catalog_lookup`: exposes the offline `list_agent_models` tool (core/src/tools/spec_plan.rs:1704-1707).
+ *   Pinned off for tool-surface parity with 0.170.0.
+ * - `command_sessions_world_state`, `concurrent_reasoning_summaries`, `defer_async_user_messaging`,
+ *   `defer_goal_tools`, `hide_model_catalog_in_context`, `model_catalog_in_context`,
+ *   `omit_skill_descriptions`: prompt/world-state/wire-streaming/deferral toggles, no host actions.
+ * - `gateway_setup_wizard`, `gcp_setup_wizard`, `pets`, `pets_creation`, `tui_workspace`:
+ *   client/TUI capability flags unused in headless `codex app-server --listen stdio://`.
+ * 0.176.0 lists each; older versions are not required to.
+ */
+export const STAGE2_FEATURES_OFF_0176: readonly string[] = [
+  "command_sessions_world_state", "concurrent_reasoning_summaries", "defer_async_user_messaging", "defer_goal_tools",
+  "gateway_setup_wizard", "gcp_setup_wizard", "hide_model_catalog_in_context", "mcp_connection_sharing",
+  "mcp_lazy_stdio_startup", "mcp_shared_repl_cwd", "model_catalog_in_context", "model_catalog_lookup",
+  "omit_skill_descriptions", "pets", "pets_creation", "tui_workspace",
+];
+
 // Admission probes the selected executable, not the mutable pin link. Retain its checked version
 // for this turn (including explicit unpinned executables); planning never probes `current` again.
 const admittedVersions = new WeakMap<TurnSpec, readonly number[]>();
@@ -175,10 +205,13 @@ export const STAGE2_FEATURES_ALLOWED_ON: readonly string[] = [
   // configuration_update items carry effort changes; no tool or host-side action is added.
   "reasoning_effort_override",
   // Stable, on by default. Shell snapshots are not taken for a remote environment such as relay's
-  // executor (core shell_snapshot.rs); daemon_auto_start acts only for the TUI and remote control;
+  // executor (core shell_snapshot.rs); daemon_auto_start and daemon_updates act only for the TUI,
+  // remote control and app-server-daemon (features/src/lib.rs:1113-1115 strips daemon_updates from
+  // user/CLI feature overrides so `-c features.daemon_updates=false` cannot disable it, while the
+  // update loop runs only in app-server-daemon, never headless `codex app-server --listen stdio://`);
   // workspace_dependencies is read nowhere in 0.164.0; code_mode_host runs `exec`'s V8 isolate.
   "api_key_cyber_access_programs", "api_key_model_discovery", "auth_elicitation", "bedrock_setup_wizard", "cli_daybreak",
-  "code_mode_host", "code_mode_interrupt", "compaction_image_budget", "content_item_kinds", "daemon_auto_start",
+  "code_mode_host", "code_mode_interrupt", "compaction_image_budget", "content_item_kinds", "daemon_auto_start", "daemon_updates",
   "enable_request_compression", "fast_mode", "guardian_approval", "guardian_reuse_parent_compaction",
   "incremental_tools", "instant_interrupt", "mcp_oauth_refresh_coordination", "mentions_v2", "multi_agent", "shell_snapshot",
   "shell_tool", "skill_search", "sleep_tool", "system_proxy_fallback", "tool_call_mcp_elicitation", "ultrafast_mode",
@@ -193,7 +226,7 @@ export const STAGE2_FEATURES_ALLOWED_ON: readonly string[] = [
 
 /** relayServer's child tools; per-turn listings use broker.listTools(), which may be narrower. */
 const BROKER_TOOL_NAMES = ["escalate", "delegate", "status", "result", "resume", "cancel", "merge", "ask", "brief", "discuss", "review"] as const;
-const brokerToolSurfaces = (names: readonly string[]): string[] => ["mcp__relay_tools", ...names, ...names.map((name) => `mcp__relay_tools__${name}`)];
+const brokerToolSurfaces = (names: readonly string[]): string[] => [`mcp__${BROKER_SERVER_NAME}`, ...names, ...names.map((name) => `mcp__${BROKER_SERVER_NAME}__${name}`)];
 const BROKER_TOOL_SURFACES = brokerToolSurfaces(BROKER_TOOL_NAMES);
 
 /**
@@ -900,9 +933,10 @@ export class Stage2TurnGuard {
 
   /** A turn/started notification: the thread it names, the session's thread, the turn's id. What is wrong, or null. */
   started(thread: unknown, sessionThread: string | undefined, turn: unknown): string | null {
-    const id = typeof turn === "string" ? turn : null;
+    const id = typeof turn === "string" && turn ? turn : null;
     if (!this.#requested) return stopped(`Codex started a turn by itself (${JSON.stringify(id)}) before relay had delivered the prompt and bound the turn to its sandboxed executor`);
     if (typeof thread === "string" && thread !== sessionThread) return null;
+    if (!id) return stopped("Codex reported turn/started on the session's thread without a valid turn id");
     const ours = this.#own ?? this.#seen;
     if (ours !== null && id !== ours) return stopped(`Codex started a second turn (${JSON.stringify(id)}) on the session's thread beside relay's (${JSON.stringify(ours)}), which relay did not bind to its sandboxed executor`);
     this.#seen ??= id;

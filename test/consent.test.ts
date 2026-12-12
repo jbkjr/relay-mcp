@@ -6,9 +6,9 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { CLI, harness, INTERACTIVE_CLAUDE, scratchOnly, task, type Rule } from "./helpers.ts";
 import { matcherMatches, settingsAnswerForPerson, settingsArguments } from "../dist/core/claude-settings.js";
 import { canBypassPrompts, hostProfile } from "../dist/mcp/host.js";
-import { CLI, harness, INTERACTIVE_CLAUDE, scratchOnly, task, type Rule } from "./helpers.ts";
 
 // Where relay cannot establish that a person answered, nothing is read as their answer: the
 // confirm tool and the approval dialog are qualified only for the conditions they were seen in.

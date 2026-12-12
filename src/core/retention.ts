@@ -299,13 +299,13 @@ function forgetEach(ids: string[], cutoff: number, out: Forgotten, beforeDelete:
     }
     let moved: { dir: string; aside: string }[] = [];
     let why: string | null;
-    beforeDelete();
     try {
       why = tx(() => {
         const run = getRun(id);
         if (!run || lastActive(id) > cutoff) return "skip";
         const active = stillActive(run, runNodes(id));
         if (active) return active;
+        beforeDelete();
         moved = moveAside(runDirs(id));
         deleteRun(id);
         return null;
@@ -1044,20 +1044,26 @@ export async function sweepTemps(o: { at?: number } = {}): Promise<Swept> {
       if (!entry.turn || !entry.st) continue;
       // Recheck and rename under the registry lock; recursively delete only after committing.
       // Keep the new path with the same device/inode so a crash or failed removal can be retried.
-      const aside = tx(() => {
-        const turn = getTurn(entry.turn!.id);
-        if (!turn || turn.tmp_dir !== entry.turn!.tmp_dir || turn.tmp_dev !== entry.st!.dev || turn.tmp_ino !== entry.st!.ino || !turnTempUnused(turn)) return;
-        const st = fs.lstatSync(entry.dir, { throwIfNoEntry: false });
-        if (!st?.isDirectory() || st.isSymbolicLink() || st.dev !== entry.st!.dev || st.ino !== entry.st!.ino) return;
-        const aside = entry.dir.endsWith(".swept") ? entry.dir : `${entry.dir}.swept`;
-        if (aside !== entry.dir) {
-          if (fs.lstatSync(aside, { throwIfNoEntry: false })) throw new Error(`${aside} already exists; left alone`);
-          fs.renameSync(entry.dir, aside);
-        }
-        try { db().prepare("UPDATE turns SET tmp_dir = ? WHERE id = ?").run(aside, turn.id); }
-        catch (err) { if (aside !== entry.dir) fs.renameSync(aside, entry.dir); throw err; }
-        return aside;
-      });
+      let aside: string | undefined;
+      try {
+        aside = tx(() => {
+          const turn = getTurn(entry.turn!.id);
+          if (!turn || turn.tmp_dir !== entry.turn!.tmp_dir || turn.tmp_dev !== entry.st!.dev || turn.tmp_ino !== entry.st!.ino || !turnTempUnused(turn)) return;
+          const st = fs.lstatSync(entry.dir, { throwIfNoEntry: false });
+          if (!st?.isDirectory() || st.isSymbolicLink() || st.dev !== entry.st!.dev || st.ino !== entry.st!.ino) return;
+          const aside = entry.dir.endsWith(".swept") ? entry.dir : `${entry.dir}.swept`;
+          if (aside !== entry.dir) {
+            if (fs.lstatSync(aside, { throwIfNoEntry: false })) throw new Error(`${aside} already exists; left alone`);
+            fs.renameSync(entry.dir, aside);
+          }
+          try { db().prepare("UPDATE turns SET tmp_dir = ? WHERE id = ?").run(aside, turn.id); }
+          catch (err) { if (aside !== entry.dir) fs.renameSync(aside, entry.dir); throw err; }
+          return aside;
+        });
+      } catch (err) {
+        out.problems.push(`${entry.dir}: ${(err as Error).message}`);
+        continue;
+      }
       if (aside) remove(aside, entry.dir);
     }
   });

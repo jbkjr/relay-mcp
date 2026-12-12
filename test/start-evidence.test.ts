@@ -11,9 +11,9 @@ import path from "node:path";
 import { test } from "node:test";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+import { harness, INTERACTIVE_CLAUDE, until } from "./helpers.ts";
 import { ancestorCommandLines, ancestorCommandLinesLater } from "../dist/core/procs.js";
 import { startEvidence } from "../dist/mcp/host.js";
-import { harness, INTERACTIVE_CLAUDE, until } from "./helpers.ts";
 
 test("start evidence: the command lines above a server, asked without blocking, are the ones asked with", async () => {
   for (const levels of [1, 3, 8]) assert.deepEqual(await ancestorCommandLinesLater(levels), ancestorCommandLines(levels), `${levels} levels`);

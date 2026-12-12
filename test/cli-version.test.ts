@@ -2,12 +2,12 @@
 // would be read: every `--version` relay runs happens in the file system's root, and Gemini's is
 // told its folder is untrusted. The stand-in CLIs here record the directory they ran in and the
 // trust variable they were given; no real CLI runs. The tests after those check what a read is kept for.
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import "./helpers.ts";
 import { installedVersion, probeVersion, setVersionClockForTests, VERSION_TTL_MS } from "../dist/backends/cli-version.js";
 import { spawnFound } from "../dist/core/executables.js";
 import { codexVersion } from "../dist/backends/codex-daybreak.js";

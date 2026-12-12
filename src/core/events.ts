@@ -135,18 +135,22 @@ export function recordEvents(since: Map<string, number>, asking: (requestId: str
     // say what it settled with. An executed turn's status is final, so this read finds every turn
     // that had executed when its node was read, as a read per node would.
     const executed = new Map<string, { id: number; source: string }[]>();
-    const ids = JSON.stringify(nodes.map((n) => n.id));
-    for (const t of db().prepare("SELECT node_id, id, source FROM turns WHERE status IN ('done', 'failed', 'refused') AND node_id IN (SELECT value FROM json_each(?)) ORDER BY ended_at DESC, id DESC").all(ids) as { node_id: string; id: number; source: string }[]) {
-      const list = executed.get(t.node_id);
-      if (list) list.push({ id: t.id, source: t.source });
-      else executed.set(t.node_id, [{ id: t.id, source: t.source }]);
-    }
-    for (const n of nodes) {
-      for (const p of pointersOf(n, executed.get(n.id) ?? [])) insert.run(runId, p.key, "settled", p.item.id, n.id, p.text, now());
+    if (nodes.length) {
+      const ids = JSON.stringify(nodes.map((n) => n.id));
+      for (const t of db().prepare("SELECT node_id, id, source FROM turns WHERE status IN ('done', 'failed', 'refused') AND node_id IN (SELECT value FROM json_each(?)) ORDER BY ended_at DESC, id DESC").all(ids) as { node_id: string; id: number; source: string }[]) {
+        const list = executed.get(t.node_id);
+        if (list) list.push({ id: t.id, source: t.source });
+        else executed.set(t.node_id, [{ id: t.id, source: t.source }]);
+      }
+      for (const n of nodes) {
+        for (const p of pointersOf(n, executed.get(n.id) ?? [])) insert.run(runId, p.key, "settled", p.item.id, n.id, p.text, now());
+      }
     }
     const requests = db().prepare("SELECT id, node_id, kind, detail_json FROM requests WHERE run_id = ? AND status = 'pending' AND created_at >= ?").all(runId, from) as { id: string; node_id: string; kind: string; detail_json: string | null }[];
     for (const r of requests) {
       if (asking(r.id)) continue;
+      const key = `approval:${r.id}`;
+      if (recorded.get(key)) continue;
       const n = getNode(r.node_id);
       // What it wants is the launched agent's own text, so it stays in tool results and out of the
       // session's turn: the notice says only who asks and where to look. A request only the person
@@ -154,7 +158,7 @@ export function recordEvents(since: Map<string, number>, asking: (requestId: str
       const text = personOnly(r)
         ? `${n?.kind ?? "item"} ${r.node_id} needs approval ${r.id}, which only the user can allow. Call status ${r.node_id}, then leave it to them (relay's question, or confirm where you have it) or deny it.`
         : `${n?.kind ?? "item"} ${r.node_id} needs approval ${r.id}. Call status ${r.node_id}, then approve or deny it.`;
-      insert.run(runId, `approval:${r.id}`, "approval", r.node_id, r.id, text, now());
+      add.run(runId, key, "approval", r.node_id, r.id, text, now(), key);
     }
     // A person's decision, so that the root agent knows one was made and by whom. What the request
     // wanted is the launched agent's text; these events go only into tool results, never notices.
@@ -163,9 +167,11 @@ export function recordEvents(since: Map<string, number>, asking: (requestId: str
     for (const r of decided) {
       const how = byPerson(r.decided_by);
       if (!how) continue;
+      const key = `decided:${r.id}`;
+      if (recorded.get(key)) continue;
       const n = getNode(r.node_id);
       const text = `approval ${r.id} (${n?.kind ?? "item"} ${r.node_id}: ${clipped(r.summary, 120)}) was ${r.status} ${how}. Nothing to call.`;
-      insert.run(runId, `decided:${r.id}`, "decided", r.node_id, r.id, text, now());
+      add.run(runId, key, "decided", r.node_id, r.id, text, now(), key);
     }
   }
 }
@@ -209,8 +215,8 @@ export function unseenEvents(runIds: string[]): EventRow[] {
 }
 
 export function markSeen(ids: number[]): void {
-  const stmt = db().prepare("UPDATE events SET seen_at = ? WHERE id = ? AND seen_at IS NULL");
-  for (const id of ids) stmt.run(now(), id);
+  if (!ids.length) return;
+  db().prepare("UPDATE events SET seen_at = ? WHERE seen_at IS NULL AND id IN (SELECT value FROM json_each(?))").run(now(), JSON.stringify(ids));
 }
 
 /** Claims the posting of an event's notice; false when it has been posted already. */

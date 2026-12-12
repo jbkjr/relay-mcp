@@ -82,7 +82,7 @@ export function neverAdapterProblem(spec: TurnSpec): string | null {
     if (spec.config.allow_dangerous && spec.access === "write") return "never: Claude's unsandboxed full-access variant bypasses the floor. Disable allow_dangerous for this turn.";
     if (claudeFloorVariants({ ...spec.config, allow_dangerous: false }).length) return "never: inherited Claude settings, hooks or MCP tools can bypass the checked sandbox/tool route. Use child_settings isolated, child_hooks false and child_mcp relay-only.";
   }
-  if (spec.target.id === "gemini" && !neverProxyInputs(p).rawAllowed && (spec.grant?.network || spec.config.child_network)) return "never.hosts disables raw network: Gemini's current network-on route is unmediated. Use its network-off proxy route or a qualified mediated stage2 overlay.";
+  if (spec.target.id === "gemini" && !neverProxyInputs(p).rawAllowed && networkOn(spec.config, spec.grant)) return "never.hosts disables raw network: Gemini's current network-on route is unmediated. Use its network-off proxy route or a qualified mediated stage2 overlay.";
   return null;
 }
 

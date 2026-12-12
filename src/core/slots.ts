@@ -29,26 +29,28 @@ export async function acquireSlot(runId: string, holder: string, shouldAbort: ()
   const id = Number(r.lastInsertRowid);
   const poll = registryPoll();
   let reaped = -Infinity;
-  for (;;) {
-    if (shouldAbort()) {
-      releaseSlot(id);
-      return null;
+  let granted = false;
+  try {
+    for (;;) {
+      if (shouldAbort()) return null;
+      if (now() - reaped >= REAP_MS) {
+        reap(runId);
+        reaped = now();
+      }
+      // Read first, and take the write lock only when there is room: requests waiting in many
+      // processes look each time the registry changes.
+      if (taken(runId, id) < max) {
+        granted = tx(() => {
+          if (taken(runId, id) >= max) return false;
+          db().prepare("UPDATE slots SET state = 'held' WHERE id = ?").run(id);
+          return true;
+        });
+        if (granted) return id;
+      }
+      await poll.nap(LOOK_MS);
     }
-    if (now() - reaped >= REAP_MS) {
-      reap(runId);
-      reaped = now();
-    }
-    // Read first, and take the write lock only when there is room: requests waiting in many
-    // processes look each time the registry changes.
-    if (taken(runId, id) < max) {
-      const granted = tx(() => {
-        if (taken(runId, id) >= max) return false;
-        db().prepare("UPDATE slots SET state = 'held' WHERE id = ?").run(id);
-        return true;
-      });
-      if (granted) return id;
-    }
-    await poll.nap(LOOK_MS);
+  } finally {
+    if (!granted) releaseSlot(id);
   }
 }
 

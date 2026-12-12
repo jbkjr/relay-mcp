@@ -56,7 +56,7 @@ async function usage(): Promise<string> {
                                       changes nothing without --write
   relay uninstall <${HOST_IDS.join("|")}> [--write] [--force] [--remove-link]
                                       take relay's own entries out of a host again
-  relay doctor                        check this machine against what relay needs
+  relay doctor [--require-build <sha>] check this machine and optionally require a clean build of HEAD
   relay qualify-codex [--version X.Y.Z] [--force]
                                       qualify a Codex release and make it the pin relay runs
                                       (relay refuses Codex without one), from your desktop
@@ -69,11 +69,19 @@ async function usage(): Promise<string> {
 }
 
 async function tree(args: string[]): Promise<void> {
+  const watch = args.includes("--watch");
+  const ids = args.filter((a) => a !== "--watch");
+  if (ids.length > 1 || args.length - ids.length > 1 || ids.some((id) => !id.trim() || id.startsWith("-"))) {
+    return usageError("usage: relay tree [run_id] [--watch]");
+  }
   const { ACTIVE, getRun, latestRun, runNodes, sleep } = await import("./core/db.js");
   const { renderTree } = await import("./core/views.js");
-  const watch = args.includes("--watch");
-  const id = args.find((a) => !a.startsWith("--")) ?? latestRun()?.id;
-  if (!id || !getRun(id)) return void console.log(id ? `unknown run ${id}` : "no runs yet");
+  const id = ids[0] ?? latestRun()?.id;
+  if (!id) return void console.log("no runs yet");
+  if (!getRun(id)) {
+    process.exitCode = 1;
+    return void console.log(`unknown run ${id}`);
+  }
   if (!watch) return void console.log(renderTree(id));
   for (;;) {
     process.stdout.write("\x1b[2J\x1b[H" + renderTree(id) + "\n");
@@ -83,12 +91,20 @@ async function tree(args: string[]): Promise<void> {
 }
 
 async function chat(args: string[]): Promise<void> {
+  // Keep both argument orders, but never let extra flags turn a transcript read into a send.
+  const options = [...args];
+  const id = args[0]?.startsWith("--") ? options.pop() : options.shift();
+  const [flag, text] = options;
+  const print = flag === "--print" && options.length === 1;
+  const say = flag === "--say" && options.length === 2 && text !== "--print" && text !== "--say";
+  if (!id?.trim() || id.startsWith("-") || (options.length && !print && !say)) {
+    return usageError("usage: relay chat <discussion_id> [--print | --say <text>]");
+  }
   const { getNode, sleep } = await import("./core/db.js");
   const { inject } = await import("./core/ops.js");
-  const id = args.find((a) => !a.startsWith("--"));
-  const found = id ? getNode(id) : undefined;
+  const found = getNode(id);
   if (!found || found.kind !== "discussion" || !found.transcript_path) {
-    console.error(`${id ?? "(no id)"} is not a discussion`);
+    console.error(`${id} is not a discussion`);
     process.exitCode = 1;
     return;
   }
@@ -97,12 +113,11 @@ async function chat(args: string[]): Promise<void> {
   // --print only reads the transcript, so it runs anywhere. Both ways of injecting a message —
   // --say and typing a line interactively — speak as the person to both agents, so they refuse
   // inside a launched agent's tree (no TTY or code: a message is not an approval). C4/X2.
-  const sayIdx = args.indexOf("--say");
-  if (sayIdx >= 0) {
+  if (say) {
     if (await launchedAgentTerminal("chat --say")) return;
-    return void console.log(JSON.stringify(inject(node.id, args[sayIdx + 1] ?? ""), null, 2));
+    return printResult(inject(node.id, text));
   }
-  if (args.includes("--print")) return void console.log(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "(no transcript yet)");
+  if (print) return void console.log(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "(no transcript yet)");
   if (await launchedAgentTerminal("chat")) return;
 
   let offset = 0;
@@ -117,21 +132,31 @@ async function chat(args: string[]): Promise<void> {
     offset = size;
     process.stdout.write(buf.toString());
   };
+  let closed = false;
   const rl = readline.createInterface({ input: process.stdin });
+  rl.on("close", () => { closed = true; });
   rl.on("line", (line) => {
     if (!line.trim()) return;
-    const r = inject(node.id, line.trim());
-    console.log(r.error ? `(not sent: ${r.error})` : "(sent: the other agent sees it on its next turn, the calling agent on its next call)");
-  });
-  for (;;) {
-    flush();
-    if (getNode(node.id)!.status !== "open") {
-      await sleep(300);
-      flush();
-      rl.close();
-      return;
+    try {
+      const r = inject(node.id, line.trim());
+      console.log(r.error ? `(not sent: ${r.error})` : "(sent: the other agent sees it on its next turn, the calling agent on its next call)");
+    } catch (err) {
+      console.error(errorText(err));
+      process.exitCode = 1;
     }
-    await sleep(500);
+  });
+  try {
+    while (!closed) {
+      flush();
+      if (getNode(node.id)?.status !== "open") {
+        await sleep(300);
+        flush();
+        return;
+      }
+      await sleep(500);
+    }
+  } finally {
+    rl.close();
   }
 }
 
@@ -144,10 +169,6 @@ async function room(args: string[]): Promise<void> {
     args.length === 1 || args.length === 2 && (flag === "--print" || flag === "--close") ||
     args.length === 3 && (flag === "--say" && !value.startsWith("--") || flag === "--reseat" && (value === "member-1" || value === "member-2"))
   ))) return usage();
-  const printResult = (result: object) => {
-    console.log(JSON.stringify(result, null, 2));
-    if ("error" in result || "refused" in result) process.exitCode = 1;
-  };
   const { roomAddLine, roomCloseAtTerminal, roomCreate, roomList, roomPrint, roomReseat } = await import("./core/rooms.js");
   const { invitePrompt, renderRoomCreatePrompts, renderRoomCreateSummary, renderRoomInteractive, renderRoomList, renderRoomReseatPrompt, renderRoomReseatSummary, renderRoomSeatReview, renderRoomTranscript, roomCloseConfirmation, roomConfirmationMatches, roomReseatConfirmation, roomTerminalGuard } = await import("./core/room-terminal.js");
   const { roomText } = await import("./core/shown.js");
@@ -259,23 +280,20 @@ async function clean(args: string[]): Promise<void> {
   // Any spelling of --forget is the forget, which refuses the ones it does not take: a slip must
   // not turn one run's preview into a clean of every run.
   if (args.some((a) => a.startsWith("--forget"))) return forget(args);
-  const ids = args.filter((a) => !a.startsWith("-"));
-  if (ids.length > 1 || ids.length < args.length) return usageError("usage: relay clean [run_id]\n       relay clean --forget <run_id> [--write]");
+  if (args.length > 1 || args.some((a) => !a.trim() || a.startsWith("-"))) return usageError("usage: relay clean [run_id]\n       relay clean --forget <run_id> [--write]");
   const { clean: cleanRuns } = await import("./core/ops.js");
-  console.log(JSON.stringify(await cleanRuns(ids[0]), null, 2));
+  printResult(await cleanRuns(args[0]));
 }
 
 /** relay clean --forget <run_id> [--write]: the person's own say that a run's repository is gone for good. */
 async function forget(args: string[]): Promise<void> {
   if (await launchedAgentTerminal("clean --forget")) return;
   const ids = args.filter((a) => !a.startsWith("-"));
-  if (ids.length !== 1 || args.some((a) => a.startsWith("-") && a !== "--forget" && a !== "--write")) {
+  if (ids.length !== 1 || !ids[0].trim() || args.filter((a) => a === "--forget").length !== 1 || args.length !== (args.includes("--write") ? 3 : 2)) {
     return usageError("usage: relay clean --forget <run_id> [--write]");
   }
   const { forgetRun } = await import("./core/retention.js");
-  const r = forgetRun(ids[0], { write: args.includes("--write") });
-  console.log(JSON.stringify(r, null, 2));
-  if (r.error || r.refused) process.exitCode = 1;
+  printResult(forgetRun(ids[0], { write: args.includes("--write") }));
 }
 
 /** Refuses (usage error) when this command runs in a launched agent's environment or process tree (core/presence.ts). */
@@ -287,24 +305,23 @@ async function launchedAgentTerminal(command: string): Promise<boolean> {
   return true;
 }
 
-/**
- * relay approve: allowed only for a person at an interactive terminal who types back a code relay
- * prints for this one request, outside every launched agent's process tree (docs/approve-boundary.md).
- */
-/** Prints a command's JSON result; one that is an error (unknown id, already decided, …) exits 1. */
+/** Prints a command's JSON result; one that is an error or refusal (unknown id, already decided, …) exits 1. */
 function printResult(result: unknown): void {
-  if (result && typeof result === "object" && "error" in result) process.exitCode = 1;
+  if (result && typeof result === "object" && ("error" in result || "refused" in result)) process.exitCode = 1;
   console.log(JSON.stringify(result, null, 2));
 }
 
+/** The person types back a code for one request at an interactive terminal (docs/approve-boundary.md). */
 async function approveAtTerminal(args: string[]): Promise<void> {
   if (await launchedAgentTerminal("approve")) return;
-  if (!args[0]) return usageError("usage: relay approve <request_id> [--job] [note]");
-  const { decide, getRequest, requestUnchanged, requestView } = await import("./core/approvals.js");
+  const scope = args.includes("--job") ? "job" : "once";
+  const positional = args.filter((a) => a !== "--job");
+  const id = positional[0];
+  if (!id) return usageError("usage: relay approve <request_id> [--job] [note]");
+  const { decide, getRequest, onceOnly, requestUnchanged, requestView } = await import("./core/approvals.js");
   const { commandRefusal } = await import("./core/extensions.js");
   const { personTypesCode, terminalProblem } = await import("./core/presence.js");
   const { escalationDecisionAuthentication } = await import("./core/escalation-authority.js");
-  const id = args[0];
   const refuse = (reason: string) => { process.exitCode = 1; console.log(JSON.stringify({ refused: true, reason }, null, 2)); };
   const r = getRequest(id);
   if (!r) return printResult({ error: `unknown request ${id}` });
@@ -312,12 +329,14 @@ async function approveAtTerminal(args: string[]): Promise<void> {
   const personal = commandRefusal(r);
   if (personal) return refuse(personal);
   if (r.status !== "pending") return printResult({ error: `request ${id} is already ${r.status}` });
+  if (scope === "job" && onceOnly(r)) {
+    return printResult({ error: `request ${id} is one-time only and cannot be approved for the whole job (--job); approve it without --job` });
+  }
   const tty = terminalProblem();
   if (tty) {
     return refuse(`relay approve allows a request only for a person at an interactive terminal, and ${tty}. ` +
       `Run relay approve ${id} in your own terminal and type the code it shows. relay deny ${id} works from anywhere.`);
   }
-  const scope = args.includes("--job") ? "job" : "once";
   const view = requestView(r);
   const review = [
     `Request ${id} from ${r.node_id}`,
@@ -333,7 +352,7 @@ async function approveAtTerminal(args: string[]): Promise<void> {
   if (!requestUnchanged(r, now)) {
     return printResult({ error: `request ${id} changed or was decided while you were asked (${now?.status ?? "gone"}); nothing was allowed` });
   }
-  const rest = args.slice(1).filter((a) => a !== "--job");
+  const rest = positional.slice(1);
   printResult(decide(id, true, "terminal", rest.join(" ") || undefined, scope, escalationDecisionAuthentication(r, "person-terminal")));
 }
 
@@ -371,7 +390,7 @@ async function main(): Promise<void> {
       return room(args);
     case "cancel": {
       if (await launchedAgentTerminal(cmd)) return;
-      if (!args[0]) return usageError("usage: relay cancel <id | run_id>");
+      if (args.length !== 1 || !args[0].trim() || args[0].startsWith("-")) return usageError("usage: relay cancel <id | run_id>");
       const { cancel } = await import("./core/ops.js");
       return printResult(await cancel(null, { id: args[0] }));
     }
@@ -415,18 +434,21 @@ async function main(): Promise<void> {
     case "deny": {
       // Denying needs no person: it only ever narrows what an agent may do.
       if (!args[0]) return usageError("usage: relay deny <request_id> [reason]");
-      const rest = args.slice(1).filter((a) => a !== "--job");
+      if (args.includes("--job")) return usageError("relay deny does not take --job (denials apply to one request only).\nusage: relay deny <request_id> [reason]");
       const { decide, getRequest } = await import("./core/approvals.js");
       const { escalationDecisionAuthentication } = await import("./core/escalation-authority.js");
       const request = getRequest(args[0]);
-      return printResult(decide(args[0], false, "terminal", rest.join(" ") || undefined, args.includes("--job") ? "job" : "once", request ? escalationDecisionAuthentication(request, "terminal-deny") : undefined));
+      return printResult(decide(args[0], false, "terminal", args.slice(1).join(" ") || undefined, "once", request ? escalationDecisionAuthentication(request, "terminal-deny") : undefined));
     }
     case "install":
       return (await import("./install.js")).install(args);
     case "uninstall":
       return (await import("./install.js")).uninstall(args);
     case "doctor":
-      return (await import("./install/doctor.js")).doctor();
+      if (args.length && (args.length !== 2 || args[0] !== "--require-build" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(args[1]))) {
+        return usageError("usage: relay doctor [--require-build <full commit sha>]");
+      }
+      return (await import("./install/doctor.js")).doctor(args[1]);
     case "qualify-codex":
       process.exitCode = await (await import("./install/qualify-codex.js")).qualifyCodex(args);
       return;

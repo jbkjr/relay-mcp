@@ -1,6 +1,6 @@
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import "./helpers.ts";
 import { deciderForAgent } from "../dist/core/approvals.js";
 import { decidedBy } from "../dist/core/events.js";
 

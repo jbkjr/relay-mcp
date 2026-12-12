@@ -171,7 +171,13 @@ export function answeredWithoutPerson(src: SettingsSource): Consent {
     return { dialog: why, confirm: why };
   }
   const hooked = (events: readonly (readonly [string, string])[]): string | null => {
+    const byEvent = new Map<string, string[]>();
     for (const [event, name] of events) {
+      const list = byEvent.get(event);
+      if (list) list.push(name);
+      else byEvent.set(event, [name]);
+    }
+    for (const [event, names] of byEvent) {
       const groups = extract(src, `hooks.${event}`, "array");
       if (groups === "unreadable") return unreadable;
       if (groups === "absent") continue;
@@ -179,8 +185,10 @@ export function answeredWithoutPerson(src: SettingsSource): Consent {
         const m = extract(src, `hooks.${event}.${i}.matcher`, "string");
         if (m === "unreadable") return `the Claude Code settings in ${label} have ${event} hooks whose matcher relay could not read, which may answer for you`;
         const matcher = m === "absent" ? null : m.value;
-        if (matcherMatches(matcher, name)) {
-          return `the Claude Code settings in ${label} have ${event} hooks ${matcher === null || matcher === "" || matcher === "*" ? "for everything" : `matching ${JSON.stringify(matcher.slice(0, 60))}`}, which can answer for you ${name === RELAY_SERVER ? `in relay's approval dialog` : `in the permission prompt for relay's ${name === ADOPT_TOOL ? "adopt" : "confirm"}`}`;
+        for (const name of names) {
+          if (matcherMatches(matcher, name)) {
+            return `the Claude Code settings in ${label} have ${event} hooks ${matcher === null || matcher === "" || matcher === "*" ? "for everything" : `matching ${JSON.stringify(matcher.slice(0, 60))}`}, which can answer for you ${name === RELAY_SERVER ? `in relay's approval dialog` : `in the permission prompt for relay's ${name === ADOPT_TOOL ? "adopt" : "confirm"}`}`;
+          }
         }
       }
     }
@@ -377,7 +385,7 @@ export function settingsAnswerForPerson(env: NodeJS.ProcessEnv, cwd: string, com
  * the running session can have an older plugin or an already-invoked skill still registered.
  */
 export function extensionHooksProblem(env: NodeJS.ProcessEnv, cwd: string, commandLines: readonly string[] = []): Consent {
-  const home = env.HOME || os.homedir();
+  const home = path.resolve(env.HOME || os.homedir());
   const configs = [...new Set([path.join(home, ".claude"), ...(env.CLAUDE_CONFIG_DIR ? [env.CLAUDE_CONFIG_DIR] : [])])];
   const out: Consent = { confirm: null, dialog: null };
   const blocked = (why: string) => { out.confirm ??= why; out.dialog ??= why; };

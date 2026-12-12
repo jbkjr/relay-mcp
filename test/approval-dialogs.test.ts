@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { hostProfile } from "../dist/mcp/host.js";
 import { harness, INTERACTIVE_CLAUDE, task, until } from "./helpers.ts";
+import { hostProfile } from "../dist/mcp/host.js";
 
 const codex = { name: "codex-mcp-client", version: "0.163.0" };
 

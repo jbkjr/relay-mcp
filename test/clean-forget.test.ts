@@ -8,8 +8,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { procStart } from "../dist/core/procs.js";
 import { CLI, type Harness, alive, harness, killGroup, task, until } from "./helpers.ts";
+import { procStart } from "../dist/core/procs.js";
 
 /** relay clean with these arguments, from the person's own terminal unless `env` says otherwise. */
 function clean(h: Harness, args: string[], env: Record<string, string> = {}): { status: number | null; stdout: string; json: Record<string, any>; stderr: string } {

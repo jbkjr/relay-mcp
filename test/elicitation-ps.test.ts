@@ -1,6 +1,7 @@
 // A question put to the user stays theirs while ps cannot be run: a failed ps (a fork refused on a
 // loaded machine) neither hands the request to the agent as unasked nor lets another server ask it
 // again. Checked in the registry itself, with ps made to fail; no subprocesses.
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -9,7 +10,6 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 // Loaded for the scratch HOME every test file runs with (test guard); no harness is started.
-import "./helpers.ts";
 import { claimElicitation, elicitationState } from "../dist/core/approvals.js";
 import { newInstance } from "../dist/core/caller.js";
 import { closeDbForTests, db } from "../dist/core/db.js";

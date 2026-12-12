@@ -52,9 +52,6 @@ export const GROK_LOGIN_STORE: TokenStoreGrant = Object.freeze({
   tempName: String.raw`^\.[0-9]+\.[0-9]+\.tmp$`,
 });
 
-/** A word for a POSIX shell, single-quoted. */
-const shq = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-
 /**
  * xAI's Grok Build CLI (`grok`, npm @xai-official/grok), driven over ACP (`grok agent stdio`;
  * backends/grok.ts). All its models are xAI's while relay owns its configuration, but relay judges
@@ -118,7 +115,7 @@ export const grok: TargetDef = {
   // from its documentation, unverified here. Relay does not show this command (nativeResumeWithheld):
   // it is what the qualification run checks, and what relay would show once that is settled.
   resumeCommand: (sessionId, at) =>
-    `GROK_AUTH_PATH="$HOME/.grok/auth.json" GROK_HOME=${shq(path.join(at.harnessState, "grok"))} grok --resume ${shellQuote(sessionId)}`,
+    `GROK_AUTH_PATH="$HOME/.grok/auth.json" GROK_HOME=${shellQuote(path.join(at.harnessState, "grok"))} grok --resume ${shellQuote(sessionId)}`,
   // The session store is writable to everything in a Grok turn, read jobs included (its bash tool,
   // the repository's MCP servers), and `grok --resume` restores the session from it, outside relay's
   // sandbox: its history (updates.jsonl), and in summary.json a persisted agent profile, whose

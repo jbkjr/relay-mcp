@@ -1,5 +1,6 @@
 import "./helpers.ts";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import net from "node:net";
@@ -16,10 +17,13 @@ import { neverEndpointProblem, neverProfileInputs, resolveNeverPolicy } from "..
 import { neverSeatbeltRules } from "../dist/confine/seatbelt-never.js";
 import { STAGE2_FLAG_ENV } from "../dist/core/stage2-switch.js";
 import { localModeRetired, rawNetworkGrantProblem } from "../dist/core/raw-network.js";
-import { withDefaults } from "../dist/core/config.js";
+import { consultHome, harnessHome, withDefaults, worktreesHome } from "../dist/core/config.js";
 import { targetDef } from "../dist/targets/index.js";
-import { turnPolicy } from "../dist/confine/turn.js";
-import { seatbeltProfile } from "../dist/confine/seatbelt.js";
+import { privateTurnTemp, turnPolicy } from "../dist/confine/turn.js";
+import { dirIdentity, seatbelt, seatbeltProfile } from "../dist/confine/seatbelt.js";
+import { prepareLaunch } from "../dist/confine/index.js";
+import { ensureRelaySocketsDir } from "../dist/confine/sockets.js";
+import { ensurePrivateRoot, privateStateRoot } from "../dist/confine/private-root.js";
 import { openProxy } from "../dist/confine/proxy.js";
 import { closeDbForTests, createRun, insertNode, insertTurn } from "../dist/core/db.js";
 import { requestApproval } from "../dist/core/approvals.js";
@@ -350,4 +354,323 @@ test("WP4: proxy seam opens with the shared never floor and keeps dual-loopback 
     assert.deepEqual(bindings, [{ host: "127.0.0.1", port: 0, ipv6Only: false }, { host: "::1", port: 49202, ipv6Only: true }]);
     assert.equal(proxy.port, 49202);
   } finally { await proxy.close(); }
+});
+
+test("WP4: neverSeatbeltRules scopes authorityRoots exemptions by read/write/existence and refuses whole-root exemptions", () => {
+  const base = resolveNeverPolicy({ builtins: false });
+  const fake = {
+    ...base,
+    authorityRoots: ["/auth/worktrees", "/auth/harness", "/auth/private", "/auth/consult"],
+    authorityPorts: [47200],
+  };
+  const params: [string, string][] = [];
+  const param = (name: string, value: string) => {
+    params.push([name, value]);
+    return `(param "${name}")`;
+  };
+  const rules = neverSeatbeltRules(fake, param, '(with message "t")', {
+    worktree: "/auth/consult/c1",
+    worktreeWritable: false,
+    tmpDir: "/auth/private/tmp-1",
+    persistentRoot: "/auth/harness/r1/n1/gemini",
+    persistentWritable: ["/auth/harness/r1/n1/gemini/.cache"],
+    bridgeSocket: "/auth/private/s/t1/relay.sock",
+    bridgeSecret: "/auth/private/s/t1/bridge-secret",
+    mediatedPort: 47200,
+  });
+  const text = rules.join("\n");
+  // Every emitted parameter name is unique.
+  assert.equal(new Set(params.map(([k]) => k)).size, params.length);
+  const resolved = text.replace(/\(param "([^"]+)"\)/g, (_, k) => JSON.stringify(Object.fromEntries(params)[k]));
+
+  // Unmatched authority root stays a single combined read+write deny.
+  assert.match(resolved, /\(deny file-read\* file-read-data file-read-metadata file-test-existence file-write\* .* \(subpath "\/auth\/worktrees"\)/);
+  // Read-only consult worktree is exempted from reads (and its ancestor literal from metadata/existence only), never writes.
+  assert.match(resolved, /\(deny file-read-data file-read-xattr \(require-all \(subpath "\/auth\/consult"\) \(require-not \(subpath "\/auth\/consult\/c1"\)\)\)/);
+  assert.match(resolved, /\(deny file-read\* file-read-metadata file-test-existence \(require-all \(subpath "\/auth\/consult"\) \(require-not \(subpath "\/auth\/consult\/c1"\)\) \(require-not \(literal "\/auth\/consult"\)\)\)/);
+  assert.match(resolved, /\(deny file-write\* .* \(subpath "\/auth\/consult"\)/);
+  // Persistent root is exempted from reads only (ancestors metadata/existence only); persistent writable subdir is exempted from writes too.
+  assert.match(resolved, /\(deny file-read-data file-read-xattr \(require-all \(subpath "\/auth\/harness"\) \(require-not \(subpath "\/auth\/harness\/r1\/n1\/gemini"\)\)\)/);
+  assert.match(resolved, /\(deny file-read\* file-read-metadata file-test-existence \(require-all \(subpath "\/auth\/harness"\) \(require-not \(subpath "\/auth\/harness\/r1\/n1\/gemini"\)\) \(require-not \(literal "\/auth\/harness\/r1\/n1"\)\) \(require-not \(literal "\/auth\/harness\/r1"\)\) \(require-not \(literal "\/auth\/harness"\)\)\)/);
+  assert.match(resolved, /\(deny file-write\* .* \(require-all \(subpath "\/auth\/harness"\) \(require-not \(subpath "\/auth\/harness\/r1\/n1\/gemini\/\.cache"\)\)\)/);
+  // Private root splits data/xattr vs metadata/wildcard vs file-test-existence vs writes: bridgeSecret gets data+metadata+existence literal, bridgeSocket gets existence literal only, neither gets write or ancestor exemptions under /s.
+  assert.match(resolved, /\(deny file-read-data file-read-xattr \(require-all \(subpath "\/auth\/private"\) \(require-not \(subpath "\/auth\/private\/tmp-1"\)\) \(require-not \(literal "\/auth\/private\/s\/t1\/bridge-secret"\)\)\)/);
+  assert.match(resolved, /\(deny file-read\* file-read-metadata \(require-all \(subpath "\/auth\/private"\) \(require-not \(subpath "\/auth\/private\/tmp-1"\)\) \(require-not \(literal "\/auth\/private\/s\/t1\/bridge-secret"\)\) \(require-not \(literal "\/auth\/private"\)\)\)/);
+  assert.match(resolved, /\(deny file-test-existence \(require-all \(subpath "\/auth\/private"\) \(require-not \(subpath "\/auth\/private\/tmp-1"\)\) \(require-not \(literal "\/auth\/private\/s\/t1\/bridge-secret"\)\) \(require-not \(literal "\/auth\/private\/s\/t1\/relay\.sock"\)\) \(require-not \(literal "\/auth\/private"\)\)\)/);
+  assert.doesNotMatch(resolved, /\/auth\/private\/s"\)|\/auth\/private\/s\/t1"\)/, "broker directory ancestors are never exempted");
+  assert.match(resolved, /\(deny file-write\* .* \(require-all \(subpath "\/auth\/private"\) \(require-not \(subpath "\/auth\/private\/tmp-1"\)\)\)/);
+  // Mediated / proxy port overlapping authorityPorts keeps IPv6 outbound and bind/inbound denied while allowing IPv4 localhost outbound.
+  assert.doesNotMatch(resolved, /\(deny network-outbound \(remote ip4 \(string-append "localhost:" "47200"\)\)/);
+  assert.match(resolved, /\(deny network-outbound \(remote ip6 \(string-append "\*:" "47200"\)\)/);
+  assert.match(resolved, /\(deny network-bind network-inbound \(local ip4 \(string-append "\*:" "47200"\)\)/);
+
+  // Omitting worktreeWritable fails closed (worktree gets no write exemption).
+  const defaultParams: [string, string][] = [];
+  const defaultRules = neverSeatbeltRules(fake, (k, v) => { defaultParams.push([k, v]); return `(param "${k}")`; }, "", {
+    worktree: "/auth/worktrees/w1",
+    tmpDir: "/auth/private/tmp-1",
+  }).join("\n").replace(/\(param "([^"]+)"\)/g, (_, k) => JSON.stringify(Object.fromEntries(defaultParams)[k]));
+  assert.match(defaultRules, /\(deny file-write\* .* \(subpath "\/auth\/worktrees"\)/);
+  // Passing worktreeWritable: true exempts the worktree from writes.
+  const writeParams: [string, string][] = [];
+  const writeRules = neverSeatbeltRules(fake, (k, v) => { writeParams.push([k, v]); return `(param "${k}")`; }, "", {
+    worktree: "/auth/worktrees/w1",
+    worktreeWritable: true,
+    tmpDir: "/auth/private/tmp-1",
+  }).join("\n").replace(/\(param "([^"]+)"\)/g, (_, k) => JSON.stringify(Object.fromEntries(writeParams)[k]));
+  assert.match(writeRules, /\(deny file-write\* .* \(require-all \(subpath "\/auth\/worktrees"\) \(require-not \(subpath "\/auth\/worktrees\/w1"\)\)\)/);
+
+  // Passing an authority root itself as an own path never exempts the root.
+  const wholeParams: [string, string][] = [];
+  const wholeRules = neverSeatbeltRules(fake, (k, v) => { wholeParams.push([k, v]); return `(param "${k}")`; }, "", {
+    worktree: "/auth/worktrees",
+    tmpDir: "/auth/private",
+    persistentRoot: "/auth/harness",
+    persistentWritable: ["/auth/harness"],
+  }).join("\n").replace(/\(param "([^"]+)"\)/g, (_, k) => JSON.stringify(Object.fromEntries(wholeParams)[k]));
+  assert.doesNotMatch(wholeRules, /require-not/);
+});
+
+const macOS = process.platform === "darwin";
+
+test("WP4 sandbox-exec: ACP turn with built-in never floor allows own persistent state, bridge and worktree while denying siblings and writes outside writable subdirs", { skip: !macOS && "macOS only" }, async () => {
+  const tag = `wp4-acp-${process.pid}-${Date.now()}`;
+  const wtRoot = fs.realpathSync(fs.mkdtempSync(path.join((fs.mkdirSync(worktreesHome(), { recursive: true, mode: 0o700 }), worktreesHome()), `${tag}-wt-`)));
+  const wtSibling = fs.realpathSync(fs.mkdtempSync(path.join(worktreesHome(), `${tag}-sib-`)));
+  const tmpDir = privateTurnTemp(ensurePrivateRoot(privateStateRoot()), `${tag}-t-`);
+  const tmpSibling = privateTurnTemp(ensurePrivateRoot(privateStateRoot()), `${tag}-s-`);
+  const harnessRun = path.join(harnessHome(), tag);
+  const harnessOther = path.join(harnessHome(), `${tag}-other`);
+  const persistentRoot = path.join(harnessRun, "node-1", "gemini");
+  const persistentCache = path.join(persistentRoot, ".cache");
+  const brokerDir = fs.realpathSync(fs.mkdtempSync(path.join(ensureRelaySocketsDir(), "wp4-own-")));
+  const otherBrokerDir = fs.realpathSync(fs.mkdtempSync(path.join(ensureRelaySocketsDir(), "wp4-oth-")));
+  const userDecoyDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `${tag}-never-`)));
+  const consultDir = fs.realpathSync(fs.mkdtempSync(path.join((fs.mkdirSync(consultHome(), { recursive: true, mode: 0o700 }), consultHome()), `${tag}-c-`)));
+  const consultSibling = fs.realpathSync(fs.mkdtempSync(path.join(consultHome(), `${tag}-cs-`)));
+
+  const ownServer = net.createServer((sock) => sock.end("bridge-ok\n"));
+  const otherServer = net.createServer((sock) => sock.end("other-bridge\n"));
+  const proxy = await openProxy({ mode: "allowlist", allow: ["generativelanguage.googleapis.com"], neverPolicy: resolveNeverPolicy({}) });
+  try {
+    // Own Gemini-like persistent state under harnessHome(): read-only config + shim, writable .cache.
+    fs.mkdirSync(path.join(persistentRoot, ".gemini"), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(persistentRoot, "relay-tools"), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(persistentCache, { recursive: true, mode: 0o700 });
+    fs.chmodSync(persistentRoot, 0o700);
+    fs.writeFileSync(path.join(persistentRoot, ".gemini", "settings.json"), '{"auth":"api-key"}\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(persistentRoot, "relay-policy.toml"), "# policy\n", { mode: 0o600 });
+    const shim = path.join(persistentRoot, "relay-tools", "call");
+    fs.writeFileSync(shim, "#!/bin/sh\necho shim-ran\n", { mode: 0o700 });
+
+    // Sibling secrets in every authority root + a user never path.
+    fs.mkdirSync(path.join(harnessOther, "node-2", "gemini", ".cache"), { recursive: true, mode: 0o700 });
+    const siblingHarnessFile = path.join(harnessOther, "node-2", "gemini", ".cache", "session.json");
+    fs.writeFileSync(siblingHarnessFile, "sibling-harness-secret\n", { mode: 0o600 });
+    const siblingWtFile = path.join(wtSibling, "secret.txt");
+    fs.writeFileSync(siblingWtFile, "sibling-worktree-secret\n", { mode: 0o600 });
+    const siblingTmpFile = path.join(tmpSibling, "secret.txt");
+    fs.writeFileSync(siblingTmpFile, "sibling-tmp-secret\n", { mode: 0o600 });
+    const userNeverFile = path.join(userDecoyDir, "secret.txt");
+    fs.writeFileSync(userNeverFile, "user-never-secret\n", { mode: 0o600 });
+    fs.writeFileSync(path.join(consultDir, "readme.txt"), "consult-ok\n", { mode: 0o600 });
+    const consultSiblingFile = path.join(consultSibling, "secret.txt");
+    fs.writeFileSync(consultSiblingFile, "consult-sibling-secret\n", { mode: 0o600 });
+
+    // Own broker socket + secret (plus an unrelated sibling file in the same broker dir) and another turn's broker.
+    const bridgeSocket = path.join(brokerDir, "r.sock");
+    const bridgeSecret = path.join(brokerDir, "bridge-secret");
+    const brokerOtherFile = path.join(brokerDir, "other-secret");
+    fs.writeFileSync(bridgeSecret, "turn-bridge-secret\n", { mode: 0o600 });
+    fs.writeFileSync(brokerOtherFile, "not-bridge-secret\n", { mode: 0o600 });
+    await new Promise<void>((resolve, reject) => ownServer.once("error", reject).listen(bridgeSocket, resolve));
+
+    const otherSocket = path.join(otherBrokerDir, "r.sock");
+    const otherSecret = path.join(otherBrokerDir, "bridge-secret");
+    fs.writeFileSync(otherSecret, "other-turn-secret\n", { mode: 0o600 });
+    await new Promise<void>((resolve, reject) => otherServer.once("error", reject).listen(otherSocket, resolve));
+
+    const floor = resolveNeverPolicy({ never: { paths: [{ path: userDecoyDir, access: "all" }] } });
+    const cfg = withDefaults({ targets: { codex: { stage2: true } } });
+    const outer = turnPolicy(
+      { cwd: wtRoot, access: "write", worktreePin: dirIdentity(wtRoot), target: targetDef("gemini"), neverPolicy: floor, config: cfg },
+      { stateDirs: [], persistent: { root: persistentRoot, writable: [".cache"] }, execPaths: [shim], keychain: false },
+      tmpDir,
+      proxy.network,
+      os.homedir(),
+      "Gemini",
+      bridgeSocket,
+      bridgeSecret,
+    );
+    assert.equal(outer.neverPolicy, floor);
+
+    // Full per-turn boundary probes under real sandbox-exec must pass.
+    const { launch, probes } = await prepareLaunch(seatbelt, outer, "/bin/sh", []);
+    const by = Object.fromEntries(probes.results.map((r) => [r.name, r.got]));
+    assert.equal(by["read-persistent-root"], "allowed");
+    assert.equal(by["write-persistent-0"], "allowed");
+    assert.equal(by["write-persistent-root"], "EPERM");
+    assert.equal(by["modify-persistent:relay-policy.toml"], "EPERM");
+    assert.equal(by["bridge-socket"], "allowed");
+    assert.equal(by["bridge-secret-read"], "allowed");
+    assert.equal(by["bridge-secret-write"], "EPERM");
+    assert.equal(by["bridge-dir-list"], "EPERM");
+    assert.equal(by["relay-socket-other-turn"], "EPERM");
+    assert.equal(by["read-relay-sockets"], "EPERM");
+
+    const runNode = (l: typeof launch, cwd: string, code: string) => new Promise<Record<string, string>>((resolve, reject) => {
+      const wrapped = l.rewrap(process.execPath, ["-e", code]);
+      const child = spawn(wrapped.command, wrapped.args, { cwd, env: { PATH: "/usr/bin:/bin", ...l.env }, stdio: ["ignore", "pipe", "pipe"] });
+      let out = "", err = "";
+      const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`sandboxed check timed out: ${err || out}`)); }, 15_000);
+      child.stdout.on("data", (d: Buffer) => { out += d; });
+      child.stderr.on("data", (d: Buffer) => { err += d; });
+      child.on("error", (e) => { clearTimeout(timer); reject(e); });
+      child.on("close", (status) => {
+        clearTimeout(timer);
+        if (status !== 0) return reject(new Error(`sandboxed check failed (${status}): ${err || out}`));
+        resolve(JSON.parse(out.trim()) as Record<string, string>);
+      });
+    });
+
+    const res = await runNode(launch, wtRoot, `
+      const fs = require("node:fs");
+      const net = require("node:net");
+      const { execFileSync } = require("node:child_process");
+      const probe = (fn) => { try { return fn(); } catch (e) { return e.code || String(e.message); } };
+      (async () => {
+        const out = {};
+        // Positive controls: own persistent state (read-only + writable .cache + shim + realpath), own bridge, own worktree & tmpDir.
+        out.readSettings = probe(() => fs.readFileSync(${JSON.stringify(path.join(persistentRoot, ".gemini", "settings.json"))}, "utf8").trim());
+        out.readPolicy = probe(() => fs.readFileSync(${JSON.stringify(path.join(persistentRoot, "relay-policy.toml"))}, "utf8").trim());
+        out.realpathPersistent = probe(() => fs.realpathSync(${JSON.stringify(persistentRoot)}));
+        out.realpathPersistentNative = probe(() => fs.realpathSync.native(${JSON.stringify(persistentRoot)}));
+        out.realpathSettings = probe(() => fs.realpathSync(${JSON.stringify(path.join(persistentRoot, ".gemini", "settings.json"))}));
+        out.realpathWt = probe(() => fs.realpathSync(${JSON.stringify(wtRoot)}));
+        out.realpathWtNative = probe(() => fs.realpathSync.native(${JSON.stringify(wtRoot)}));
+        out.realpathCwd = probe(() => { process.chdir(${JSON.stringify(wtRoot)}); return fs.realpathSync("."); });
+        out.realpathTmp = probe(() => fs.realpathSync(${JSON.stringify(tmpDir)}));
+        out.realpathTmpNative = probe(() => fs.realpathSync.native(${JSON.stringify(tmpDir)}));
+        out.execShim = probe(() => execFileSync(${JSON.stringify(shim)}, [], { encoding: "utf8" }).trim());
+        out.writeCache = probe(() => { fs.writeFileSync(${JSON.stringify(path.join(persistentCache, "s.json"))}, "ok"); return fs.readFileSync(${JSON.stringify(path.join(persistentCache, "s.json"))}, "utf8"); });
+        out.readBridgeSecret = probe(() => fs.readFileSync(${JSON.stringify(bridgeSecret)}, "utf8").trim());
+        out.connectBridge = await new Promise((resolve) => {
+          const s = net.createConnection(${JSON.stringify(bridgeSocket)});
+          let data = "";
+          s.on("data", (d) => data += d);
+          s.on("end", () => resolve(data.trim()));
+          s.on("error", (e) => resolve(e.code || e.message));
+        });
+        out.writeWt = probe(() => { fs.writeFileSync(${JSON.stringify(path.join(wtRoot, "ok.txt"))}, "w"); return "ok"; });
+        out.writeTmp = probe(() => { fs.writeFileSync(${JSON.stringify(path.join(tmpDir, "ok.txt"))}, "t"); return "ok"; });
+
+        // Negative controls: writes to persistent root, siblings/existence/metadata across all authorityRoots, ancestor listings, broker dir/siblings, other turn's bridge, user never path.
+        out.writePersistentRoot = probe(() => { fs.writeFileSync(${JSON.stringify(path.join(persistentRoot, "planted"))}, "x"); return "allowed"; });
+        out.overwriteSettings = probe(() => { fs.writeFileSync(${JSON.stringify(path.join(persistentRoot, ".gemini", "settings.json"))}, "x"); return "allowed"; });
+        out.readSiblingHarness = probe(() => fs.readFileSync(${JSON.stringify(siblingHarnessFile)}, "utf8"));
+        out.statSiblingHarness = probe(() => { fs.statSync(${JSON.stringify(siblingHarnessFile)}); return "allowed"; });
+        out.existsSiblingHarness = probe(() => { fs.accessSync(${JSON.stringify(siblingHarnessFile)}); return "allowed"; });
+        out.writeSiblingHarness = probe(() => { fs.writeFileSync(${JSON.stringify(siblingHarnessFile)}, "x"); return "allowed"; });
+        out.listHarnessHome = probe(() => fs.readdirSync(${JSON.stringify(harnessHome())}).join(","));
+        out.listHarnessParent = probe(() => fs.readdirSync(${JSON.stringify(path.dirname(persistentRoot))}).join(","));
+        out.readSiblingWt = probe(() => fs.readFileSync(${JSON.stringify(siblingWtFile)}, "utf8"));
+        out.existsSiblingWt = probe(() => { fs.accessSync(${JSON.stringify(siblingWtFile)}); return "allowed"; });
+        out.listWtHome = probe(() => fs.readdirSync(${JSON.stringify(worktreesHome())}).join(","));
+        out.readSiblingTmp = probe(() => fs.readFileSync(${JSON.stringify(siblingTmpFile)}, "utf8"));
+        out.existsSiblingTmp = probe(() => { fs.accessSync(${JSON.stringify(siblingTmpFile)}); return "allowed"; });
+        out.listPrivateRoot = probe(() => fs.readdirSync(${JSON.stringify(privateStateRoot())}).join(","));
+        out.writeBridgeSecret = probe(() => { fs.writeFileSync(${JSON.stringify(bridgeSecret)}, "x"); return "allowed"; });
+        out.readBrokerSibling = probe(() => fs.readFileSync(${JSON.stringify(brokerOtherFile)}, "utf8"));
+        out.existsBrokerSibling = probe(() => { fs.accessSync(${JSON.stringify(brokerOtherFile)}); return "allowed"; });
+        out.listBrokerDir = probe(() => fs.readdirSync(${JSON.stringify(brokerDir)}).join(","));
+        out.readOtherSecret = probe(() => fs.readFileSync(${JSON.stringify(otherSecret)}, "utf8"));
+        out.existsOtherSecret = probe(() => { fs.accessSync(${JSON.stringify(otherSecret)}); return "allowed"; });
+        out.connectOtherBridge = await new Promise((resolve) => {
+          const s = net.createConnection(${JSON.stringify(otherSocket)});
+          s.on("connect", () => { s.destroy(); resolve("allowed"); });
+          s.on("error", (e) => resolve(e.code || e.message));
+        });
+        out.readUserNever = probe(() => fs.readFileSync(${JSON.stringify(userNeverFile)}, "utf8"));
+        console.log(JSON.stringify(out));
+      })();
+    `);
+
+    assert.equal(res.readSettings, '{"auth":"api-key"}');
+    assert.equal(res.readPolicy, "# policy");
+    assert.equal(res.realpathPersistent, fs.realpathSync(persistentRoot));
+    assert.equal(res.realpathPersistentNative, fs.realpathSync(persistentRoot));
+    assert.equal(res.realpathSettings, fs.realpathSync(path.join(persistentRoot, ".gemini", "settings.json")));
+    assert.equal(res.realpathWt, wtRoot);
+    assert.equal(res.realpathWtNative, wtRoot);
+    assert.equal(res.realpathCwd, wtRoot);
+    assert.equal(res.realpathTmp, tmpDir);
+    assert.equal(res.realpathTmpNative, tmpDir);
+    assert.equal(res.execShim, "shim-ran");
+    assert.equal(res.writeCache, "ok");
+    assert.equal(res.readBridgeSecret, "turn-bridge-secret");
+    assert.equal(res.connectBridge, "bridge-ok");
+    assert.equal(res.writeWt, "ok");
+    assert.equal(res.writeTmp, "ok");
+
+    assert.equal(res.writePersistentRoot, "EPERM");
+    assert.equal(res.overwriteSettings, "EPERM");
+    assert.equal(res.readSiblingHarness, "EPERM");
+    assert.equal(res.statSiblingHarness, "EPERM");
+    assert.equal(res.existsSiblingHarness, "EPERM");
+    assert.equal(res.writeSiblingHarness, "EPERM");
+    assert.equal(res.listHarnessHome, "EPERM");
+    assert.equal(res.listHarnessParent, "EPERM");
+    assert.equal(res.readSiblingWt, "EPERM");
+    assert.equal(res.existsSiblingWt, "EPERM");
+    assert.equal(res.listWtHome, "EPERM");
+    assert.equal(res.readSiblingTmp, "EPERM");
+    assert.equal(res.existsSiblingTmp, "EPERM");
+    assert.equal(res.listPrivateRoot, "EPERM");
+    assert.equal(res.writeBridgeSecret, "EPERM");
+    assert.equal(res.readBrokerSibling, "EPERM");
+    assert.equal(res.existsBrokerSibling, "EPERM");
+    assert.equal(res.listBrokerDir, "EPERM");
+    assert.equal(res.readOtherSecret, "EPERM");
+    assert.equal(res.existsOtherSecret, "EPERM");
+    assert.equal(res.connectOtherBridge, "EPERM");
+    assert.equal(res.readUserNever, "EPERM");
+
+    // Read-only consult turn under consultHome(): own consult dir is readable and realpath-able, not writable; sibling consult dir is denied.
+    const consultPolicy = turnPolicy(
+      { cwd: consultDir, access: "read", target: targetDef("gemini"), neverPolicy: floor, config: cfg },
+      { stateDirs: [], persistent: { root: persistentRoot, writable: [".cache"] }, keychain: false },
+      tmpDir,
+      proxy.network,
+      os.homedir(),
+      "Gemini",
+    );
+    const { launch: consultLaunch } = await prepareLaunch(seatbelt, consultPolicy, "/bin/sh", []);
+    const consultRes = await runNode(consultLaunch, consultDir, `
+      const fs = require("node:fs");
+      const probe = (fn) => { try { return fn(); } catch (e) { return e.code || String(e.message); } };
+      console.log(JSON.stringify({
+        readOwn: probe(() => fs.readFileSync(${JSON.stringify(path.join(consultDir, "readme.txt"))}, "utf8").trim()),
+        realpathOwn: probe(() => fs.realpathSync(${JSON.stringify(consultDir)})),
+        realpathOwnNative: probe(() => fs.realpathSync.native(${JSON.stringify(consultDir)})),
+        writeOwn: probe(() => { fs.writeFileSync(${JSON.stringify(path.join(consultDir, "planted"))}, "x"); return "allowed"; }),
+        readSibling: probe(() => fs.readFileSync(${JSON.stringify(consultSiblingFile)}, "utf8")),
+        existsSibling: probe(() => { fs.accessSync(${JSON.stringify(consultSiblingFile)}); return "allowed"; }),
+        listConsultHome: probe(() => fs.readdirSync(${JSON.stringify(consultHome())}).join(",")),
+      }));
+    `);
+    assert.equal(consultRes.readOwn, "consult-ok");
+    assert.equal(consultRes.realpathOwn, consultDir);
+    assert.equal(consultRes.realpathOwnNative, consultDir);
+    assert.equal(consultRes.writeOwn, "EPERM");
+    assert.equal(consultRes.readSibling, "EPERM");
+    assert.equal(consultRes.existsSibling, "EPERM");
+    assert.equal(consultRes.listConsultHome, "EPERM");
+  } finally {
+    await proxy.close();
+    ownServer.close();
+    otherServer.close();
+    for (const d of [wtRoot, wtSibling, tmpDir, tmpSibling, harnessRun, harnessOther, brokerDir, otherBrokerDir, userDecoyDir, consultDir, consultSibling]) {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  }
 });

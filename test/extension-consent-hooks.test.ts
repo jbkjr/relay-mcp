@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { settingsAnswerForPerson } from "../dist/core/claude-settings.js";
 import { harness, INTERACTIVE_CLAUDE } from "./helpers.ts";
+import { settingsAnswerForPerson } from "../dist/core/claude-settings.js";
 
 test("extension consent: plugin default, manifest inline and referenced hooks withhold only matching routes; unreadable manifests fail closed", async () => {
   const h = await harness();

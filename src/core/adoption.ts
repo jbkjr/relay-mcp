@@ -6,6 +6,7 @@ import path from "node:path";
 import { relayHome } from "./config.js";
 import { db, getNode, getRun, runNodes, tx, type RunRow } from "./db.js";
 import { ownsRun, refused, UNAVAILABLE, type Instance, type Json, type ToolCall } from "./caller.js";
+import { refreshEscalationPersonPath } from "./escalation-person-path.js";
 import { fingerprint } from "./identity.js";
 import { pidAlive, procStart, sameProcess } from "./procs.js";
 import { writeProblem } from "./storage.js";
@@ -30,12 +31,16 @@ export function authorizeAdoption(id: string, to: string): Json {
   if (!valid(runId, to)) return UNAVAILABLE();
   if (ownerOpen(run)) return refused("the run's owning connection is still open. Close it before transferring its authority.");
   const file = ticketPath(runId, to);
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, JSON.stringify({ run: runId, to, previous_owner: digest(run.root_token), approved_at: Date.now() } satisfies Ticket), { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify({ run: runId, to, previous_owner: digest(run.root_token), approved_at: Date.now() } satisfies Ticket), { mode: 0o600, flag: "wx" });
+    fs.renameSync(tmp, file);
   } catch (err) {
     // A full disk, or a control directory that is not writable: said, with what to do, not thrown at the terminal.
     return { authorized: false, error: `${writeProblem(file, err, "no transfer was authorized")}.` };
+  } finally {
+    fs.rmSync(tmp, { force: true });
   }
   return { authorized: true, run_id: runId, into_session: to, note: "Call adopt from that connection within ten minutes. No authority changes until it consumes this one-use authorization." };
 }
@@ -80,6 +85,7 @@ export function adopt(inst: Instance, id: string, to: string, call: ToolCall = {
     if (!ownsRun(inst, inst.runId) || getRun(inst.runId!)?.status === "cancelled") inst.runId = runId;
     inst.since.set(runId, current.created_at);
     if (authorized) fs.renameSync(file, `${file}.used`);
+    refreshEscalationPersonPath(inst.token, { confirm: inst.host.confirmTool === true, dialog: inst.host.personDialog === true && Boolean(inst.host.elicit) });
     return { adopted: true, run_id: runId, into_session: to, rights: "supervision", effect: "Took over this run's jobs, approval requests and events.", confirmed_by: authorized ? "terminal" : "host permission prompt" };
   });
 }

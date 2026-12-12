@@ -30,14 +30,21 @@ export function hardLinksOutside(roots: string[], opts: { denied?: string[]; lim
   const started = performance.now();
   const limit = opts.limit ?? 1;
   const all = [...new Set(roots)];
-  const denied = opts.denied ?? [];
+  const denied = (opts.denied ?? []).map((d) => ({ path: d, prefix: d === "/" ? "/" : `${d}/` }));
+  const under = (p: string, d: { path: string; prefix: string }) => p === d.path || p.startsWith(d.prefix);
   // A root inside another is walked as part of it.
   const tops = all.filter((r) => !all.some((o) => o !== r && within(r, o)));
   const multi = new Map<string, { names: Set<string>; nlink: number }>();
   let files = 0;
-  const stack = [...tops];
+  const relevantFor = (dir: string, list: readonly { path: string; prefix: string }[]) => {
+    const dirPrefix = dir === "/" ? "/" : `${dir}/`;
+    return list.filter((d) => d.path.startsWith(dirPrefix));
+  };
+  const stack: Array<{ dir: string; denied: readonly { path: string; prefix: string }[] }> = tops
+    .filter((r) => !denied.some((d) => under(r, d)))
+    .map((dir) => ({ dir, denied: relevantFor(dir, denied) }));
   while (stack.length) {
-    const dir = stack.pop()!;
+    const { dir, denied: activeDenied } = stack.pop()!;
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -48,9 +55,9 @@ export function hardLinksOutside(roots: string[], opts: { denied?: string[]; lim
     }
     for (const e of entries) {
       const p = path.join(dir, e.name);
-      if (denied.some((d) => within(p, d))) continue;
+      if (activeDenied.length && activeDenied.some((d) => under(p, d))) continue;
       if (e.isDirectory()) {
-        stack.push(p);
+        stack.push({ dir: p, denied: activeDenied.length ? relevantFor(p, activeDenied) : activeDenied });
         continue;
       }
       if (!e.isFile()) continue;

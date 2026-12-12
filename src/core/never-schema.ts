@@ -4,7 +4,6 @@ import { z } from "zod";
 
 export const NEVER_VERSION = 1;
 export const NEVER_BUILTIN_IDS = ["credentials.files", "credentials.relay-codex-home", "credentials.keychain", "service.sshd", "service.screen-sharing", "relay.config", "relay.install", "relay.authority"] as const;
-export type NeverBuiltinId = typeof NEVER_BUILTIN_IDS[number];
 /**
  * Built-in ids relay no longer has (relay 1.2.1 keeps only macOS's own services as built-in ports).
  * An override naming one is still accepted throughout 1.x (docs/stable-surfaces.md, deprecation

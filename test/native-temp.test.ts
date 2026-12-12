@@ -1,4 +1,5 @@
 import "./helpers.ts";
+import { HOME_VARS } from "./process-home.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,7 +10,7 @@ import type { TurnResult, TurnSpec } from "../dist/backends/types.js";
 // Keep this file's own disposable HOME as well as helpers' process-wide isolation. Set it
 // before loading the backend; each cleanup fixture temporarily replaces it with another home.
 const processHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relay-cleanup-home-")));
-for (const name of ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME", "GROK_HOME", "GROK_AUTH_PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "RELAY_HOME", "RELAY_WORKTREES", "RELAY_CONFIG"]) delete process.env[name];
+for (const name of HOME_VARS) delete process.env[name];
 process.env.HOME = processHome;
 process.on("exit", () => fs.rmSync(processHome, { recursive: true, force: true }));
 const { nativeTemp } = await import("../dist/backends/native-temp.js");

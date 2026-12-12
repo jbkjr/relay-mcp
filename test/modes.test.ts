@@ -392,6 +392,27 @@ test("review: with no review of one's own, or a reviewer that fails, the result 
   }
 });
 
+test("discuss: an odd max_turns ends on the caller's message without launching an extra turn", async () => {
+  const h = await harness([{ target: "codex", steps: [{ reply: "Option A.\nAGREE: A" }] }]);
+  try {
+    for (const marker of ["CONTINUE", "CRUX: unresolved cost", "AGREE: A"]) {
+      const before = h.starts().length;
+      const start = await h.call("discuss", { target: "codex", topic: "A or B?", message: "Opening\nCONTINUE", max_turns: 3 });
+      assert.equal(start.status, "open");
+      const end = await h.call("discuss", { discussion_id: start.discussion_id, message: `Final\n${marker}` });
+      assert.equal(end.turns, 3);
+      assert.equal(end.outcome, marker === "AGREE: A" ? "agree" : "no_agreement");
+      assert.equal(end.reply, null);
+      assert.match(end.reply_note, /AGREE closed|turn limit/);
+      assert.equal(h.starts().length, before + 1);
+      assert.equal((await h.call("result", { job_id: start.discussion_id })).reply, null);
+      const transcript = fs.readFileSync(end.transcript_path, "utf8");
+      assert.match(transcript, /## Turn 3 — claude\n\nFinal/);
+      assert.doesNotMatch(transcript, /## Turn 4/);
+    }
+  } finally { await h.close(); }
+});
+
 test("discuss: with no max_turns a discussion has no length limit; it ends on AGREE in a row or CRUX (C29)", async () => {
   const h = await harness([{ target: "codex", steps: [{ reply: "Not yet.\nCONTINUE" }] }]);
   try {
@@ -455,6 +476,42 @@ test("review consensus is a join on item ids", () => {
   assert.deepEqual(out.map((c) => [c.ids.join("+"), c.status]), [["C1+X1", "agreed"], ["C2", "unresolved"], ["X2", "unresolved"]]);
   assert.deepEqual(out[1].positions, { claude: { status: "agreed" }, codex: { status: "dropped" } });
   assert.deepEqual(out[2].positions, { claude: { status: "dropped" }, codex: { status: "not stated" } });
+});
+
+test("review consensus: contradictory entries never settle an id, even inside a shared merge", () => {
+  const items = [{ id: "C1", severity: "major" }, { id: "X1", severity: "major" }, { id: "C2", severity: "minor" }];
+  const agree = { ids: ["C1", "X1"], status: "agreed" };
+  const other = { ids: ["C2"], status: "dropped" };
+  for (const conflict of [
+    { ids: ["X1"], status: "dropped" },
+    { ids: ["X1"], status: "agreed", severity: "minor" },
+    { ids: ["X1"], status: "agreed" },
+  ]) {
+    for (const entries of [[agree, conflict], [conflict, agree]]) {
+      const result = buildConsensus(items, { claude: [agree, other], codex: [...entries, other] });
+      assert.deepEqual(result.map((e) => [e.ids, e.status]), [[["C1"], "agreed"], [["X1"], "unresolved"], [["C2"], "dropped"]]);
+      const positions = result[1].positions as Rec;
+      assert.deepEqual(positions.codex, { status: "conflicting entries", entries });
+      assert.deepEqual(positions.claude, agree);
+    }
+  }
+  const duplicate = { ...agree, ids: ["X1", "C1"] };
+  const same = buildConsensus(items, { claude: [agree, duplicate], codex: [agree] });
+  assert.deepEqual(same[0].ids, ["C1", "X1"]);
+  assert.equal(same[0].status, "agreed");
+});
+
+test("review consensus: a merge with conflicting original severities needs an explicit shared severity", () => {
+  const items = [{ id: "X1", severity: "major" }, { id: "C1", severity: "minor" }];
+  const entry = { ids: ["C1", "X1"], status: "agreed" };
+  const [unresolved] = buildConsensus(items, { claude: [entry], codex: [entry] });
+  assert.deepEqual(unresolved.ids, ["X1", "C1"]);
+  assert.equal(unresolved.status, "unresolved");
+  const explicit = { ...entry, severity: "minor" };
+  assert.equal(buildConsensus(items, { claude: [explicit], codex: [explicit] })[0].status, "agreed");
+  const comma = { ...explicit, ids: ["C1", "X1,Z1"] };
+  const separate = { ...explicit, ids: ["C1", "X1", "Z1"] };
+  assert.equal(buildConsensus(items, { claude: [separate], codex: [comma] }).length, 2);
 });
 
 test("review consensus: an item is agreed or dropped only where both closing blocks give it the same status and severity (C2/C3/X2)", () => {
@@ -812,6 +869,14 @@ test("review: two reviews that both left something out cannot reach a pass that 
   }
 });
 
+test("review numbering stays unique at the safe integer limit and for oversized numbers", () => {
+  const n = Number.MAX_SAFE_INTEGER;
+  const r = parseReview("codex", block({ items: [{ n }, {}, { n: 1e25 }, { n }, {}] }));
+  assert.deepEqual(r.items.map((i) => i.id), Array.from({ length: 5 }, (_, i) => `X${BigInt(n) + BigInt(i)}`));
+  assert.match(r.note!, /outside the safe integer range/);
+  assert.equal(buildConsensus(r.items, { claude: null, codex: null }).length, 5);
+});
+
 test("review items with an n missing, not a positive whole number, or used before get ids of their own, and the side's note says which (C4)", () => {
   const r = parseReview("codex", block({
     verdict: "fail",
@@ -1060,6 +1125,13 @@ test("parsers: quoted markers and tagged code fences do not mislead", async () =
   assert.deepEqual(parseMarker("> AGREE: use X\nNo marker of my own."), { kind: "NONE" });
   const msg = "Look at this:\n```ts\nconst a = 1;\n```\nand\n```bash\nnpm test\n```\n```json\n{\"items\": [{\"n\": 1}]}\n```\n";
   assert.deepEqual(lastJsonBlock(msg, (v: any) => v.items ?? null), [{ n: 1 }]);
+  for (const tag of ["ts", "c++", "python title=example"]) {
+    const example = `${msg}\n\`\`\`${tag}\n{"items":[{"n":2}]}\n\`\`\`\n`;
+    assert.deepEqual(lastJsonBlock(example, (v: any) => v.items ?? null), [{ n: 1 }]);
+  }
+  for (const tag of ["", "JSON", " json"]) {
+    assert.equal(lastJsonBlock(`\`\`\`${tag}\n{"n":3}\n\`\`\``, (v: any) => v.n), 3);
+  }
 });
 
 test("merge: a conflict is resolved in two steps and unrelated work stays out of the merge commit", async () => {

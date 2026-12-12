@@ -90,7 +90,7 @@ export const copilot: TargetDef = {
   qualified: false,
   // Its sessions live in the home relay prepared for the item (backends/copilot.ts), not in the
   // user's ~/.copilot. The --resume=<id> form is from Copilot's documentation; unverified here.
-  resumeCommand: (sessionId, at) => `COPILOT_HOME='${path.join(at.harnessState, "copilot").replace(/'/g, "'\\''")}' copilot --resume=${shellQuote(sessionId)}`,
+  resumeCommand: (sessionId, at) => `COPILOT_HOME=${shellQuote(path.join(at.harnessState, "copilot"))} copilot --resume=${shellQuote(sessionId)}`,
   text: {
     blockedHow: () => "say exactly what you were blocked from doing in your final message; relay's sandbox cannot be lifted from inside a turn",
   },

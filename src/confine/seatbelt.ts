@@ -520,7 +520,7 @@ export function seatbeltProfile(policy: ConfinementPolicy, harness?: string): { 
     return `(param "${name}")`;
   };
 
-  const { tmpDir, denied, installDenied, writable, tokenFiles, gitPointer, nestedGitPointers, grantGitPointers, gitDir, commonDir, fixed, relayAncestors, configDenied, store } = boundaryPaths(policy);
+  const { worktree, tmpDir, denied, installDenied, writable, tokenFiles, persistent, gitPointer, nestedGitPointers, grantGitPointers, gitDir, commonDir, fixed, relayAncestors, configDenied, store } = boundaryPaths(policy);
   let proxyPort: number | undefined;
   if (policy.network.mode === "off-except-proxy") {
     proxyPort = policy.network.proxyPort;
@@ -594,7 +594,7 @@ export function seatbeltProfile(policy: ConfinementPolicy, harness?: string): { 
     // fetches the URLs a certificate names, past every rule here (§3.1).
     if (policy.network.worktreeSockets && !(policy.worktreeWritable && policy.worktreePin)) throw new Error("stage 2 allows Unix sockets in the worktree only on write turns in a worktree relay created and pinned");
     if (policy.certificateTrust) throw new Error("stage 2 does not run with certificate trust: trustd would fetch URLs past the profile's network rules");
-    L.push(stage2NetworkRules(policy.network, param, diagMsg, { tmpDir, worktree: canonical(policy.worktree, "worktree") }));
+    L.push(stage2NetworkRules(policy.network, param, diagMsg, { tmpDir, worktree }));
   } else if (policy.network.mode === "on") {
     L.push(NETWORK_ON.replace('(deny network-outbound (remote ip4 "localhost:*"))', `(deny network-outbound (remote ip4 "localhost:*") ${diagMsg})`));
   } else {
@@ -643,21 +643,24 @@ export function seatbeltProfile(policy: ConfinementPolicy, harness?: string): { 
     L.push(`(allow file-read* file-write-data file-ioctl (literal ${param("TTY", policy.tty)}))`);
   }
   // The turn's bridge to relay, after the denies above: the one socket in relay's sockets directory it may reach.
+  let bridgeSocket: string | undefined;
   if (policy.bridgeSocket !== undefined) {
+    bridgeSocket = canonical(policy.bridgeSocket, "bridgeSocket");
     // Its path's existence too: connecting looks the name up, which the sockets directory's deny of
     // existence tests would otherwise refuse (measured: the socket's own name is enough).
-    L.push(`; --- the turn's bridge to relay\n(allow network-outbound (remote unix-socket (path-literal ${param("BRIDGE_SOCKET", canonical(policy.bridgeSocket, "bridgeSocket"))})))\n(allow file-test-existence (literal (param "BRIDGE_SOCKET")))`);
+    L.push(`; --- the turn's bridge to relay\n(allow network-outbound (remote unix-socket (path-literal ${param("BRIDGE_SOCKET", bridgeSocket)})))\n(allow file-test-existence (literal (param "BRIDGE_SOCKET")))`);
   }
   // The bridge secret's file, for a harness whose own tool helper presents it (Gemini's tool
   // discovery): by name, beside the turn's own socket, after the denies above. Reading it, its
   // status and the lookup of its name; nothing else in the broker directory, which stays denied
   // (listing it included), and nothing written. Another turn's profile names no such file.
+  let bridgeSecret: string | undefined;
   if (policy.bridgeSecret !== undefined) {
-    if (policy.bridgeSocket === undefined) throw new Error("bridgeSecret needs bridgeSocket: the secret's file is the turn's own only beside its own socket");
+    if (bridgeSocket === undefined) throw new Error("bridgeSecret needs bridgeSocket: the secret's file is the turn's own only beside its own socket");
     const secret = canonical(policy.bridgeSecret, "bridgeSecret");
-    const socket = canonical(policy.bridgeSocket, "bridgeSocket");
-    if (path.dirname(secret) !== path.dirname(socket) || secret === socket) throw new Error(`bridgeSecret must be a file beside the turn's bridge socket, in its broker directory ${path.dirname(socket)}: ${JSON.stringify(policy.bridgeSecret)}`);
+    if (path.dirname(secret) !== path.dirname(bridgeSocket) || secret === bridgeSocket) throw new Error(`bridgeSecret must be a file beside the turn's bridge socket, in its broker directory ${path.dirname(bridgeSocket)}: ${JSON.stringify(policy.bridgeSecret)}`);
     if (!within(secret, canonical(relaySocketsDir(), "relay's sockets directory"))) throw new Error(`bridgeSecret must be in relay's sockets directory, which every other turn's profile denies: ${JSON.stringify(policy.bridgeSecret)}`);
+    bridgeSecret = secret;
     L.push(`; --- the bridge secret's file, the turn's own\n(allow file-read-data file-read-metadata file-test-existence (literal ${param("BRIDGE_SECRET_FILE", secret)}))`);
   }
   // LaunchServices and AppleEvents would start processes outside the sandbox.
@@ -670,8 +673,17 @@ export function seatbeltProfile(policy: ConfinementPolicy, harness?: string): { 
   // not cover them (fcntl is allowed unless a rule names the command), hence an explicit rule.
   L.push(`(deny system-fcntl (fcntl-command ${F_MAKECOMPRESSED} ${F_TRANSFEREXTENTS}) ${diagMsg})`);
   if (policy.neverPolicy) L.push(...neverSeatbeltRules(policy.neverPolicy, param, diagMsg, {
-    worktree: canonical(policy.worktree, "worktree"), tmpDir,
-    ...(policy.network.mode === "stage2" ? { execPort: policy.network.execPort, bindPorts: policy.network.bindPorts, mediatedPort: policy.network.mediatedPort } : {}),
+    worktree,
+    worktreeWritable: policy.worktreeWritable,
+    tmpDir,
+    ...(persistent ? { persistentRoot: persistent.root, persistentWritable: persistent.writable } : {}),
+    ...(bridgeSocket ? { bridgeSocket } : {}),
+    ...(bridgeSecret ? { bridgeSecret } : {}),
+    ...(policy.network.mode === "stage2"
+      ? { execPort: policy.network.execPort, bindPorts: policy.network.bindPorts, mediatedPort: policy.network.mediatedPort }
+      : policy.network.mode === "off-except-proxy"
+        ? { mediatedPort: policy.network.proxyPort }
+        : {}),
   }));
   return { profile: L.join("\n") + "\n", params };
 }

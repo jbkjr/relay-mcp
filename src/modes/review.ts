@@ -16,7 +16,7 @@ import { busy, db, getNode, insertNode, insertTurn, newId, nodeTurns, now, runCo
 import { dispatch } from "../core/dispatch.js";
 import { discussionParams, reviewParams, sessionParams, speedOf, type ReviewParams } from "../core/params.js";
 import { lastJsonBlock, PASS_RULE, reviewDiscussionRules, reviewerPrompt, reviewJsonShape, type ReviewSubject } from "../core/prompts.js";
-import { CALLER_LABEL, inSideOrder, sideName, sideOfItem, sidePrefix, targetDef, targetLabel } from "../targets/index.js";
+import { CALLER_LABEL, inSideOrder, sideOfItem, sidePrefix, targetDef, targetLabel } from "../targets/index.js";
 import { keepRecord, readProblem, writeProblem } from "../core/storage.js";
 import { notesView, pendingHandle, runRecovery, speedView } from "../core/views.js";
 import { settled, waitOpts, waitUntil } from "../core/wait.js";
@@ -146,15 +146,17 @@ export function parseReview(side: string, message: string): SideReview {
   const entries = (Array.isArray(block?.items) ? block.items : []) as unknown[];
   // An item's id carries its own n where that is a positive whole number not used before; any other
   // item gets the next number above every n given, so that no two items share an id, and the note says which.
-  const isItem = (it: unknown): it is Json => !!it && typeof it === "object";
+  const isItem = (it: unknown): it is Json => !!it && typeof it === "object" && !Array.isArray(it);
   const used = new Set<number>();
+  // Generated ids are strings. Count exactly even beyond the largest safe input number.
+  let next = 0n;
   const own = entries.map((it) => {
     const n = isItem(it) ? it.n : undefined;
-    if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || used.has(n)) return null;
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1 || used.has(n)) return null;
     used.add(n);
+    if (n > next) next = BigInt(n);
     return n;
   });
-  let next = Math.max(0, ...used);
   const renumbered: string[] = [];
   const left: number[] = [];
   const items = entries.flatMap((it, i) => {
@@ -164,7 +166,9 @@ export function parseReview(side: string, message: string): SideReview {
     }
     const item: ReviewItem = { id: `${sidePrefix(side)}${own[i] ?? ++next}` };
     if (own[i] === null) {
-      const why = it.n === undefined ? "no n" : typeof it.n === "number" && Number.isInteger(it.n) && it.n > 0 ? `n ${it.n}, used before` : `n ${JSON.stringify(it.n)}, not a positive whole number`;
+      const why = it.n === undefined ? "no n"
+        : typeof it.n === "number" && Number.isInteger(it.n) && it.n > 0 ? `n ${it.n}, ${Number.isSafeInteger(it.n) ? "used before" : "outside the safe integer range"}`
+        : `n ${JSON.stringify(it.n)}, not a positive whole number`;
       renumbered.push(`entry ${i + 1} of items (${why}) is ${item.id}`);
     }
     const set = <K extends keyof ReviewItem>(k: K, v: ReviewItem[K] | undefined) => {
@@ -215,7 +219,7 @@ const parseConsensus = (message: string | null): ConsensusBlock | null =>
  */
 const entriesOf = (es: Entry[] | null): Entry[] | null =>
   es?.map((e) => {
-    const out: Entry = { ids: e.ids.filter((id) => typeof id === "string") };
+    const out: Entry = { ids: [...new Set(e.ids.filter((id) => typeof id === "string"))] };
     for (const f of ["severity", "confidence", "status", "summary", "file", "location", "evidence", "fix"] as const) {
       const v = str(e[f]);
       if (v !== undefined) out[f] = v;
@@ -231,7 +235,29 @@ const FIELDS = ["severity", "confidence", "summary", "file", "lines", "location"
 const pick = (from: Partial<Record<(typeof FIELDS)[number], unknown>> | undefined) => Object.fromEntries(FIELDS.map((f) => [f, from?.[f]]));
 /** The two statuses that settle an item, where both closing blocks give it the same one at the same severity. */
 const SETTLED = ["agreed", "dropped"];
-const sameIds = (x: string[], y: string[]) => [...x].sort().join() === [...y].sort().join();
+function sameIds(x: string[], y: string[]): boolean {
+  if (x.length !== y.length) return false;
+  if (x.length === 1) return x[0] === y[0];
+  const sorted = [...y].sort();
+  return [...x].sort().every((id, i) => id === sorted[i]);
+}
+
+/** Ignore exact repeats, including a different order of the same merge. Keep every distinct position. */
+function entriesById(entries: Entry[] | null): Map<string, Entry[]> {
+  const index = new Map<string, Entry[]>();
+  const seen = new Set<string>();
+  for (const entry of entriesOf(entries) ?? []) {
+    const key = JSON.stringify({ ...entry, ids: [...entry.ids].sort() });
+    if (seen.has(key)) continue;
+    seen.add(key);
+    for (const id of entry.ids) {
+      const list = index.get(id);
+      if (list) list.push(entry);
+      else index.set(id, [entry]);
+    }
+  }
+  return index;
+}
 
 /**
  * Builds the consensus list: a join of the two sides' closing blocks on item id, whether or not the
@@ -245,34 +271,42 @@ const sameIds = (x: string[], y: string[]) => [...x].sort().join() === [...y].so
  * `sides` holds the two sides' final entries, keyed by side label, in the order they are to be named.
  */
 export function buildConsensus(items: ReviewItem[], sidesAs: Record<string, Entry[] | null>): Json[] {
-  const sides = Object.fromEntries(Object.entries(sidesAs).map(([l, es]) => [l, entriesOf(es)]));
-  const [la, lb] = Object.keys(sides);
+  const [la, lb] = Object.keys(sidesAs);
+  const left = entriesById(sidesAs[la]), right = entriesById(sidesAs[lb]);
   const byId = new Map(items.map((i) => [i.id, i]));
-  const find = (side: Entry[] | null, id: string) => side?.find((e) => e.ids.includes(id));
+  const order = new Map(items.map((item, i) => [item.id, i]));
   const severityOf = (e: Entry): string | undefined => {
     if (e.severity !== undefined) return e.severity;
     const held = new Set(e.ids.filter((id) => byId.has(id)).map((id) => byId.get(id)!.severity));
     return held.size === 1 ? [...held][0] : undefined;
   };
-  const positionOf = (e: Entry | undefined, ids: string[]): Json =>
-    e ? { status: e.status ?? "not stated", ...(e.severity !== undefined ? { severity: e.severity } : {}), ...(sameIds(e.ids, ids) ? {} : { ids: e.ids }) } : { status: "not stated" };
+  const positionOf = (entries: Entry[] | undefined, ids: string[]): Json => {
+    if (!entries) return { status: "not stated" };
+    if (entries.length > 1) return { status: "conflicting entries", entries };
+    const [e] = entries;
+    return { status: e.status ?? "not stated", ...(e.severity !== undefined ? { severity: e.severity } : {}), ...(sameIds(e.ids, ids) ? {} : { ids: e.ids }) };
+  };
+  const ambiguous = (id: string) => (left.get(id)?.length ?? 0) > 1 || (right.get(id)?.length ?? 0) > 1;
   const out: Json[] = [];
   const covered = new Set<string>();
   for (const item of items) {
     if (covered.has(item.id)) continue;
-    const a = find(sides[la], item.id);
-    const b = find(sides[lb], item.id);
-    // A merge stands where both sides merged the same ids; its ids are listed in the reviews' order.
-    const merged = a && b && sameIds(a.ids, b.ids) ? new Set(a.ids) : new Set([item.id]);
-    const ids = items.filter((i) => merged.has(i.id) && !covered.has(i.id)).map((i) => i.id);
+    const a = left.get(item.id)?.[0];
+    const b = right.get(item.id)?.[0];
+    // An ambiguous id needs its own row even if a shared merge mentions it first.
+    const conflict = ambiguous(item.id);
+    const ids = !conflict && a && b && a.ids.length > 1 && sameIds(a.ids, b.ids)
+      ? a.ids.filter((id) => order.has(id) && !covered.has(id) && !ambiguous(id)).sort((x, y) => order.get(x)! - order.get(y)!)
+      : [item.id];
     ids.forEach((id) => covered.add(id));
     const first = byId.get(ids[0])!;
-    if (a && b && a.status === b.status && SETTLED.includes(a.status!) && severityOf(a) === severityOf(b)) {
+    const severity = a && severityOf(a);
+    if (!conflict && a && b && a.status === b.status && SETTLED.includes(a.status!) && severity !== undefined && severity === severityOf(b)) {
       const both = (f: (typeof FIELDS)[number]) => (a[f] !== undefined && JSON.stringify(a[f]) === JSON.stringify(b[f]) ? a[f] : first[f]);
       const confidence = a.confidence === undefined && b.confidence === undefined ? first.confidence : a.confidence === b.confidence ? a.confidence : `${a.confidence ?? "?"} (${la}) / ${b.confidence ?? "?"} (${lb})`;
-      out.push({ ids, raised_by: raisedBy(ids), status: a.status, ...Object.fromEntries(FIELDS.map((f) => [f, both(f)])), severity: severityOf(a), confidence });
+      out.push({ ids, raised_by: raisedBy(ids), status: a.status, ...Object.fromEntries(FIELDS.map((f) => [f, both(f)])), severity, confidence });
     } else {
-      out.push({ ids, raised_by: raisedBy(ids), status: "unresolved", ...pick(first), positions: { [la]: positionOf(a, ids), [lb]: positionOf(b, ids) } });
+      out.push({ ids, raised_by: raisedBy(ids), status: "unresolved", ...pick(first), positions: { [la]: positionOf(left.get(item.id), ids), [lb]: positionOf(right.get(item.id), ids) } });
     }
   }
   return out;
@@ -302,14 +336,17 @@ export interface Closing {
 export function reconciledVerdict(sides: Record<string, ConsensusBlock | null>, reviews: (Coverage | null | undefined)[] = []): Json {
   const key = (e: string) => e.trim().toLowerCase();
   const [ra, rb] = reviews.map((c) => c?.not_examined ?? []);
-  const leftOut = reviews.length === 2 ? ra.filter((e, i) => rb.some((f) => key(f) === key(e)) && ra.findIndex((g) => key(g) === key(e)) === i) : [];
+  const otherGaps = new Set(rb?.map(key));
+  // delete returns true only for the first match. Keep the first review's wording and order.
+  const leftOut = reviews.length === 2 ? ra.filter((e) => otherGaps.delete(key(e))) : [];
   const closing = Object.fromEntries(
     Object.entries(sides).map(([l, b]): [string, Closing | null] => {
       if (!b) return [l, null];
       const coverage = coverageOf(b.coverage);
       let verdict = standingVerdict(b.verdict, coverage);
       let note = verdictNote(b.verdict, verdict);
-      const unlisted = leftOut.filter((e) => !coverage?.examined?.some((x) => key(x) === key(e)));
+      const examined = new Set(coverage?.examined?.map(key));
+      const unlisted = leftOut.filter((e) => !examined.has(key(e)));
       if (verdict === "pass" && unlisted.length) {
         verdict = "unknown";
         note = `a pass stands as unknown: both reviews declared ${unlisted.map((e) => JSON.stringify(e)).join(", ")} not examined, and this block does not list it as examined`;
@@ -773,7 +810,7 @@ async function reconcileReview(inst: Instance, r: NodeRow, p: ReviewParams, w: T
     review_id: r.id, phase: "reconciling", their_review: path.join(dir, `${other}.md`), their_items: theirs.length, your_items: own.length,
     ...(idsNote.length ? { ids_note: `Relay gave its own ids to items whose n was missing, not a positive whole number, or used before. In ${idsNote.join("; in ")}.` } : {}), ...out,
     families: familiesOf(getNode(r.id)!, "review"), rules,
-    next: `Their review is at their_review; their first reconciliation message is in reply. Carry on with discuss (discussion_id "${out.discussion_id}") until you both write AGREE, each AGREE message carrying the consensus JSON block the rules describe. Then result with id "${r.id}" gives the consensus list.`,
+    next: `Their review is at their_review; their first reconciliation message is in reply. Carry on with discuss (discussion_id "${out.discussion_id}") until the discussion ends. Include the consensus JSON block on each AGREE and on your final turn. Then result with job_id "${r.id}" gives the consensus list.`,
     ...(jobWarnings.length ? { reviewer_warnings: jobWarnings } : {}),
   };
 }

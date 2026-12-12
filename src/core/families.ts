@@ -87,11 +87,12 @@ export function recordStart(id: string, inst: Instance, call: ToolCall, target: 
     setParam(id, "caller_families", []);
     const def = targetDef(target);
     const waiver = waiverFor(target, cfg);
-    const initial = waiver ? "unknown" : vendorFor(def, model ?? cfg.targets[target]?.default_model) ?? "unknown";
+    const chosen = model ?? cfg.targets[target]?.default_model;
+    const initial = waiver ? "unknown" : vendorFor(def, chosen) ?? "unknown";
     setParam(id, "launched_family", initial);
     setParam(id, "family_doubts", waiver ? [doubt("launched", waiver)] : []);
     if (!def.vendor && initial === "unknown") {
-      setParam(id, "family_doubts", [doubt("launched", !model || model === def.autoModel ? "auto" : "unlisted", model ?? cfg.targets[target]?.default_model ?? "no model")]);
+      setParam(id, "family_doubts", [doubt("launched", !chosen || chosen === def.autoModel ? "auto" : "unlisted", chosen ?? "no model")]);
     }
     addContribution(id, callerLabel(inst, call));
   });

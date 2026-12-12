@@ -11,8 +11,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { parse as parseToml } from "smol-toml";
-import { SANDBOX_EXEC } from "../dist/confine/seatbelt.js";
 import { harness, scratchOnly, task, until, type Harness, type Rec, type Rule } from "./helpers.ts";
+import { SANDBOX_EXEC } from "../dist/confine/seatbelt.js";
 
 /** The ACP stub agent as a scratch copy, so that no boundary probe aims beside the checkout's files; named grok, as relay finds it. */
 const STUB_GROK = (() => {

@@ -6,12 +6,12 @@
 // namespace or an aliased import that it cannot check; on `shell: true`; and on a shell script relay
 // runs (sh -c, in any spelling it can find) or the launcher with a command that starts with a bare
 // name. The few that must stay dynamic are listed below, each with why.
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import "./helpers.ts";
 import { executable, findExecutable, gitExecutable, notFound, spawnFound, systemTool } from "../dist/core/executables.js";
 import { git } from "../dist/core/git.js";
 
@@ -26,7 +26,7 @@ const RESOLVED = /^(?:process\.execPath|(?:executable|findExecutable)\([\s\S]*\)
 const ALLOWED: Record<string, Record<string, string>> = {
   "src/core/claude-settings.ts": { PLUTIL: "const PLUTIL = \"/usr/bin/plutil\"" },
   // gitExecutable(), checked non-null (and not the developer-tools stub) before each.
-  "src/install/doctor.ts": { git: "gitExecutable()", "git!": "gitExecutable(), after the version check succeeded" },
+  "src/install/doctor.ts": { git: "gitExecutable(), including checkoutHead after the version check succeeds" },
   // gitExecutable(), checked non-null just before.
   "src/core/git.ts": { bin: "gitExecutable(), checked non-null just before" },
   // executables.ts itself: spawnFound runs a path as given (resolved) or what findExecutable found, just before, non-null.

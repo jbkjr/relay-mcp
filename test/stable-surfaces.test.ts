@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { z } from "zod";
 import net from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { CLI } from "./helpers.ts";
 import { ConfigSchema, configDeprecations, loadConfig, withDefaults } from "../dist/core/config.js";
 import { newInstance } from "../dist/core/caller.js";
 import { relayServer } from "../dist/mcp/server.js";
@@ -17,7 +18,6 @@ import { signedNotice } from "../dist/core/notices.js";
 import { pendingEvents } from "../dist/core/watch.js";
 import { TESTED_MACOS, testedMacOS } from "../dist/install/doctor.js";
 import { targetDef } from "../dist/targets/index.js";
-import { CLI } from "./helpers.ts";
 import { createHash } from "node:crypto";
 import * as rooms from "../dist/core/rooms.js";
 import * as R from "../dist/core/room-types.js";
@@ -254,7 +254,7 @@ test("stable surfaces: CLI usage, version aliases and misuse status", () => {
   for (const alias of ["--version", "-v", "version"]) {
     const r = spawnSync(process.execPath, [CLI, alias], { encoding: "utf8" });
     assert.equal(r.status, 0);
-    assert.equal(r.stdout, "relay 1.3.1\n");
+    assert.equal(r.stdout, "relay 1.3.2\n");
   }
   const bad = spawnSync(process.execPath, [CLI, "unknown-command"], { encoding: "utf8" });
   assert.equal(bad.status, 2);

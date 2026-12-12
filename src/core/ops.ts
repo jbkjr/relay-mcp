@@ -14,13 +14,14 @@ import { recordEnvironmentRequest } from "./env-broker.js";
 import {
   canReadItem, canReadRun, UNAVAILABLE, admitExisting, admitExtensions, admitNew, admitSpeed, admitWork, authority, changeSpeed, claimRun, expand, grantOf, knownCaller, liveChild, ownsRun, persistentGrant, publicGrant, refused, subagentRefusal, type Caller, type Instance, type Json, type ToolCall,
 } from "./caller.js";
-import { inside, loadConfig, networkOn, type Mode, type RelayConfig, type Speed, type Target } from "./config.js";
+export { newInstance } from "./caller.js";
+import { loadConfig, networkOn, type Mode, type RelayConfig, type Speed, type Target } from "./config.js";
 import { writeWorktreeContext } from "./context.js";
 import { extensionsView, holdsServers, PERSON_ROUTES, personOnly, type SessionExtensions } from "./extensions.js";
 import { ACTIVE, ancestors, busy, cancelledAbove, closeTurns, db, descendants, getNode, getRun, getTurn, insertNode, insertTurn, newId, now, reap, relayProcs, runConfig, runNodes, setParam, speedAfter, tx, turnSettled, updateNode, workerLive, workCwd, type NodeRow } from "./db.js";
 import { dispatch, mayDispatch, queueTurn, redispatch } from "./dispatch.js";
 import { groupAlive, sameProcess, stopSupervised } from "./procs.js";
-import { branchChanges, checkpoint, continueMerge, deleteBranchIfMerged, filterRefusal, git, jobTree, mergeBranch, treeState, worktreeChanges, type Changes, type Worktree } from "./git.js";
+import { branchChanges, checkpoint, continueMerge, deleteBranchIfMerged, filterRefusal, jobTree, mergeBranch, treeState, worktreeChanges, type Changes, type Worktree } from "./git.js";
 import { discussionParams, localNetworkKey, reviewParams, sessionParams, speedOf } from "./params.js";
 import { rawNetworkKey } from "./raw-network.js";
 import { stopNodeExecutorsNow } from "./stage2-executors.js";
@@ -34,9 +35,6 @@ import { settled, waitFor, waitOpts, waitUntil } from "./wait.js";
 import { checkoutAt, discardJobWorktree, nodeTree, openJobWorktree, retire } from "./worktree.js";
 import { discuss as holdDiscussion, discussionView, LEGACY_NOTE, legacyTwoSided, settleDiscussion, type DiscussArgs } from "../modes/discussion.js";
 import { openReviewOf, review as runReview, reviewOnly, reviewView, type ReviewArgs } from "../modes/review.js";
-
-// Kept for tests that build a server from ops (broker.ts imports it from core/caller.ts since E16).
-export { newInstance } from "./caller.js";
 
 // Delegate / supervise
 
@@ -174,19 +172,22 @@ export async function status(inst: Instance, a: { id?: string; wait_s?: number; 
   // Verification is a separate read: only the returned event tells the model what to call next.
   if (a.notice) return { notice_verification: verifyNotice(inst, a.notice) };
   if (a.id && !canReadItem(inst, a.id)) return UNAVAILABLE();
-  if (!a.id) {
-    const runId = inst.ctx.kind === "child" ? inst.ctx.runId : inst.runId;
-    if (runId && !canReadRun(inst, runId)) return UNAVAILABLE();
-    if (!runId) return { run_id: null, nodes: [], note: "Nothing has been started from this session yet." };
+  const runStatusView = (runId: string) => {
     reap(runId);
     // One reading of the run serves the item list and the tree, each item's view built once.
     const nodes = runNodes(runId);
     const views = nodes.map((n) => nodeView(n, false));
     return { ...runRecovery(runId, nodes.length), run_status: getRun(runId)?.status, nodes: views, tree: renderTree(runId, { nodes, views }), ...approvalsFor(runId, inst) };
+  };
+  if (!a.id) {
+    const runId = inst.ctx.kind === "child" ? inst.ctx.runId : inst.runId;
+    if (runId && !canReadRun(inst, runId)) return UNAVAILABLE();
+    if (!runId) return { run_id: null, nodes: [], note: "Nothing has been started from this session yet." };
+    return runStatusView(runId);
   }
   if (a.id.startsWith("run_")) {
     if (!getRun(a.id)) return { error: `unknown run ${a.id}` };
-    return { ...runRecovery(a.id), run_status: getRun(a.id)!.status, nodes: runNodes(a.id).map((n) => nodeView(n, false)), tree: renderTree(a.id), ...approvalsFor(a.id, inst) };
+    return runStatusView(a.id);
   }
   const node = getNode(a.id);
   if (!node) return { error: `unknown id ${a.id}` };
@@ -258,7 +259,6 @@ export function resume(inst: Instance, a: { job_id: string; message: string; gra
     // Cancel, then resume, is how a job is redirected at once. It works once the cancel has finished.
     if (cancelledAbove(node)) return refused(`${a.job_id} sits under something that was cancelled, so it cannot be resumed. Start a new job instead.`);
     if (workerLive(node) || groupAlive(node.agent_pgid)) return refused(`${a.job_id} is still stopping after its cancel. Try again in a moment.`);
-    db().prepare("UPDATE nodes SET status = 'done', error = NULL WHERE id = ? AND status = 'cancelled'").run(node.id);
   }
   let message = a.message;
   if (g.grant?.network || g.grant?.write_paths?.length) {
@@ -267,6 +267,9 @@ export function resume(inst: Instance, a: { job_id: string; message: string; gra
   }
   // The grant, the message and the requeue together: the job's worker sees all of them or none.
   const { turnId, wasActive } = tx(() => {
+    if (node.status === "cancelled") {
+      db().prepare("UPDATE nodes SET status = 'done', error = NULL WHERE id = ? AND status = 'cancelled'").run(node.id);
+    }
     // The grant replaces the job's previous one and applies from its next turn; the speed, from the turn this queues.
     if (g.grant) {
       setParam(node.id, "grant", persistentGrant(g.grant));
@@ -551,7 +554,7 @@ function afterMerge(job: NodeRow, res: ReturnType<typeof mergeBranch>): Json {
  * nothing uses any more.
  */
 export async function clean(runId?: string): Promise<Json> {
-  const runs = runId ? [runId] : (db().prepare("SELECT id FROM runs").all() as { id: string }[]).map((r) => r.id);
+  const runs = runId !== undefined ? [runId] : (db().prepare("SELECT id FROM runs").all() as { id: string }[]).map((r) => r.id);
   let removed = 0;
   const deleted: string[] = [];
   const kept: string[] = [];
@@ -559,7 +562,7 @@ export async function clean(runId?: string): Promise<Json> {
   const skipped: string[] = [];
   for (const id of runs) {
     if (!getRun(id)) {
-      if (runId) return { error: `unknown run ${id}` };
+      if (runId !== undefined) return { error: `unknown run ${id}` };
       // Forgotten meanwhile by another relay process's keep_records_days.
       continue;
     }
@@ -570,10 +573,10 @@ export async function clean(runId?: string): Promise<Json> {
       skipped.push(id);
       continue;
     }
+    const trust = runConfig(id).trust_git_filters;
     for (const n of nodes) {
       if (!n.worktree || !n.repo || !fs.existsSync(n.repo)) continue;
       if (fs.existsSync(n.worktree)) {
-        const trust = runConfig(id).trust_git_filters;
         // Before anything runs git in it: whether it is still the worktree git made, and whether
         // `git status` there could run a filter.
         const tree = jobTree(n.repo, n.worktree);
@@ -620,7 +623,7 @@ export async function clean(runId?: string): Promise<Json> {
   } catch (err) {
     return { ...out, records_note: `kept: relay's config did not load, so keep_records_days was not applied (${(err as Error).message})` };
   }
-  return { ...out, ...recordsReport(cfg, runId ? [runId] : undefined) };
+  return { ...out, ...recordsReport(cfg, runId !== undefined ? [runId] : undefined) };
 }
 
 // Consult
@@ -757,16 +760,14 @@ export async function review(inst: Instance, a: ReviewArgs, w: ToolCall = {}): P
  * permission prompt can.
  */
 export function approve(inst: Instance, a: { request_id: string; decision: "allow" | "deny"; note?: string; scope?: "once" | "job"; user_confirmed?: boolean }, call: ToolCall = {}): Json {
-  const access = getRequest(a.request_id);
-  if (!access || !canReadRun(inst, access.run_id)) return UNAVAILABLE();
+  const r = getRequest(a.request_id);
+  if (!r || !canReadRun(inst, r.run_id)) return UNAVAILABLE();
   // A Codex subagent thread may deny but never allow, whatever else holds.
   const sub = a.decision === "allow" ? subagentRefusal(call, "allow") : null;
   if (sub) return refused(sub);
   if (inst.ctx.kind !== "root") {
     return refused("only the root session, or the user with `relay approve`, can decide approval requests. Carry on with your own work.");
   }
-  const r = getRequest(a.request_id);
-  if (!r) return { error: `unknown request ${a.request_id}` };
   // A session decides only for agents in runs it owns; recovery is explicit.
   const foreign = claimRun(inst, r.run_id);
   if (foreign) return refused(`${a.request_id} cannot be decided from here: ${foreign}.`);
@@ -799,17 +800,15 @@ export function approve(inst: Instance, a: { request_id: string; decision: "allo
  * request's own, so that what the prompt showed is what is allowed.
  */
 export function confirm(inst: Instance, a: { request_id: string; from: string; wants: string; kind: string; effect: string; in_directory: string; scope?: "once" | "job"; note?: string }): Json {
-  const access = getRequest(a.request_id);
-  if (!access || !canReadRun(inst, access.run_id)) return UNAVAILABLE();
   const r = getRequest(a.request_id);
+  if (!r || !canReadRun(inst, r.run_id)) return UNAVAILABLE();
   // A person-only request is allowed by no command: the user allows it only in relay's question or through confirm.
-  const personal = r ? personOnly(r) : false;
+  const personal = personOnly(r);
   if (inst.ctx.kind !== "root" || !inst.host.confirmTool) {
     return refused(personal
       ? `confirm is only for a root session in a host that asks the user before every call of it. ${a.request_id} is person_only: only the user can allow it, ${PERSON_ROUTES}. You may deny it with approve.`
       : "confirm is only for a root session in a host that asks the user before every call of it. Use approve, or ask the user to decide from a terminal.");
   }
-  if (!r) return { error: `unknown request ${a.request_id}` };
   if (!ownsRun(inst, r.run_id)) {
     return refused(personal
       ? `${a.request_id} is not in a run of this session. Its own session decides it: only the user can allow it, ${PERSON_ROUTES}, and relay deny ${a.request_id} denies it from a terminal.`

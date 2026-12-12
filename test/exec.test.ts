@@ -1,3 +1,5 @@
+// For its side effect: the test process gets a scratch HOME (see helpers.ts).
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -6,8 +8,6 @@ import path from "node:path";
 import { test } from "node:test";
 import type { ConfinementPolicy } from "../dist/confine/index.js";
 import { canonical, seatbeltLaunch, seatbeltProfile, SANDBOX_EXEC } from "../dist/confine/seatbelt.js";
-// For its side effect: the test process gets a scratch HOME (see helpers.ts).
-import "./helpers.ts";
 
 const macOS = process.platform === "darwin" && fs.existsSync(SANDBOX_EXEC);
 const STUB_HARNESS = path.resolve(import.meta.dirname, "stubs", "confined-harness.mjs");

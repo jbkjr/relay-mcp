@@ -295,8 +295,12 @@ function running(procs: Proc[]): Proc[] {
 
 /** Waits, without yielding, up to `ms` for the noted processes to be gone; returns those still running. */
 function stillThere(procs: Proc[], ms: number): Proc[] {
-  for (let waited = 0; waited < ms && running(procs).length; waited += 50) pause(50);
-  return running(procs);
+  let left = running(procs);
+  for (let waited = 0; waited < ms && left.length; waited += 50) {
+    pause(50);
+    left = running(left);
+  }
+  return left;
 }
 
 /** What stopping one recorded executor did. */
@@ -389,9 +393,9 @@ export function stopRecordedExecutorNow(rec: Recorded, quarantine?: string, swee
  * `quarantine` keeps each record and lease without signalling anything; `retain` still stops the
  * executor but keeps its record, tainted with `retain`, and so its lease (stopRecordedExecutorNow).
  */
-function stopOrphansNow(which: (r: ExecutorRecord) => boolean, quarantine?: string, retain?: string): Stopped[] {
+function stopOrphansNow(which: (r: ExecutorRecord) => boolean, quarantine?: string, retain?: string, preloaded?: Recorded[]): Stopped[] {
   const out: Stopped[] = [];
-  for (const rec of executorRecords().records) {
+  for (const rec of preloaded ?? executorRecords().records) {
     if (!which(rec.record) || (ownerMayLive(rec.record) && !rec.record.tainted)) continue;
     out.push(quarantine !== undefined ? quarantineRecordedExecutor(rec, quarantine) : stopRecordedExecutorNow(rec, retain));
   }
@@ -432,9 +436,9 @@ export function stopNodeExecutorsNow(nodeId: string, quarantine?: string, retain
  * node (a crash that no reap has seen yet). Returns what it did, as lines, and what it could not.
  */
 export function sweepOrphanedExecutors(): { stopped: string[]; problems: string[] } {
-  const { problems } = executorRecords();
+  const { records, problems } = executorRecords();
   const stopped: string[] = [];
-  for (const s of stopOrphansNow(() => true)) {
+  for (const s of stopOrphansNow(() => true, undefined, undefined, records)) {
     const what = `the stage-2 executor ${s.record.pid} of ${s.record.nodeId}${s.record.turnId !== null ? ` turn ${s.record.turnId}` : ""}`;
     if (s.survivors.length) problems.push(`${what}: pids ${s.survivors.join(", ")} would not stop; its record and lease are kept`);
     else if (s.tainted) problems.push(`${what}: relay could not confirm that everything of the turn stopped (${s.tainted}); its record and lease are kept`);

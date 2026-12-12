@@ -3,7 +3,7 @@ import type { NodeRow } from "./db.js";
 import { sessionParams } from "./params.js";
 import { extensionsLine, type SessionExtensions } from "./extensions.js";
 import { networkOn, type Mode, type RelayConfig, type Target } from "./config.js";
-import { inSideOrder, sideName, sidePrefix, targetDef, targetLabel, targetEnabled, TARGETS, vendorFor } from "../targets/index.js";
+import { inSideOrder, sideName, sidePrefix, targetDef } from "../targets/index.js";
 import { relayToolName } from "../backends/tool-discovery.js";
 
 /**
@@ -397,15 +397,19 @@ export function lastJsonBlock<T>(message: string, pick: (v: unknown) => T | null
   // as a whole and cannot throw the pairing off.
   const blocks: string[] = [];
   let open: string[] | null = null;
+  let json = false, width = 0;
   for (const line of message.split("\n")) {
-    if (/^\s*```[\w-]*\s*$/.test(line)) {
-      if (open) {
-        blocks.push(open.join("\n"));
-        open = null;
-      } else {
-        open = [];
-      }
-    } else if (open) {
+    if (!open) {
+      const fence = /^\s*(`{3,})([^`]*)$/.exec(line);
+      if (!fence) continue;
+      width = fence[1].length;
+      const tag = fence[2].trim().split(/\s+/, 1)[0].toLowerCase();
+      json = !tag || tag === "json";
+      open = [];
+    } else if (/^\s*`{3,}\s*$/.test(line) && line.trim().length >= width) {
+      if (json) blocks.push(open.join("\n"));
+      open = null;
+    } else if (json) {
       open.push(line);
     }
   }

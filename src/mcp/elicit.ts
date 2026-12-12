@@ -161,9 +161,13 @@ export function questionsThrough(server: McpServer): (profile: HostProfile) => (
         record("accept", "unqualified: left undecided");
         return { reading: "unattributed", outcome: "accept (unqualified)" };
       }
-      const message = String((err as Error).message).slice(0, 120);
+      const message = String((err as Error)?.message ?? err).slice(0, 120);
       record("error", message);
       return { reading: "error", outcome: message };
+    };
+    const forgetQuestion = () => {
+      for (const [q, req] of questionOf) if (req === r.id) questionOf.delete(q);
+      cancelSentAt.delete(r.id);
     };
     if (!keeps) {
       try {
@@ -184,13 +188,13 @@ export function questionsThrough(server: McpServer): (profile: HostProfile) => (
     const answered = question.then((res) => ({ res }), (err: unknown) => ({ err }));
     const first = await Promise.race([answered, withdrawn]);
     if (first !== "withdrawn") {
+      forgetQuestion();
       return "err" in first ? failed(first.err) : answerOf(first.res);
     }
     record("withdrawn", "decided elsewhere first; the host keeps the form open");
     void answered.then((late) => {
-      for (const [q, req] of questionOf) if (req === r.id) questionOf.delete(q);
       const cancelledAt = cancelSentAt.get(r.id);
-      cancelSentAt.delete(r.id);
+      forgetQuestion();
       if ("err" in late) return record("late", `the form ended without an answer (${String((late.err as Error)?.message).slice(0, 80)})`);
       if (acknowledgesCancel(late.res.action, cancelledAt, Date.now())) return record("late", "cancel acknowledging a cancellation relay sent: not an answer");
       // Nothing is decided by it either way, so a decline is reported too: it may well be the

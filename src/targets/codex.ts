@@ -17,8 +17,10 @@ export const CODEX_MCP_ENV_VARS = ["CODEX_HOME", "CODEX_INTERNAL_ORIGINATOR_OVER
  * directory) leaves that directory unwritable, with nothing said; other control characters work,
  * with the names at its top still read-only. As the directory a command runs in (`codex sandbox`'s
  * working directory) those three worked too, but relay refuses them for the turn's own directory
- * as well: an app-server turn names it as a runtime workspace root, which was not tried. Seen with
- * codex-cli 0.164.0 (test/codex-permissions.test.ts).
+ * as well: an app-server turn names it as a runtime workspace root, which was not tried.
+ * The grant behavior above was observed on 0.164.0 and 0.175.0. The same fixture works
+ * on 0.176.0 and 0.177.x (test/codex-permissions.test.ts). Keep one conservative rule for
+ * all supported versions until the app-server route has also been checked.
  */
 export function codexWriteRootProblem(dir: string): string | null {
   if (dir.includes('"')) return "holds a double quote, and Codex's sandbox cannot be built with a directory so named writable: the agent could run no command at all";

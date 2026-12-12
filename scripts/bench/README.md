@@ -23,7 +23,8 @@ TMPDIR must be short (relay's Unix sockets live under it; `/var/folders/...` is 
 - **Reading a result.** A cell's value is its median (the mean for the four poll cells; see
   `scenarios.mjs`). `--compare` and `--ab` print each cell's change, PASS at `--target` (default
   20) percent faster, REGRESSED when slower by more than max(5%, 10 ms), and the geometric mean of
-  the ratios per family and overall.
+  the ratios per family and overall. A comparison needs at least one shared non-diagnostic cell to meet the target. `--ab` resamples matched trials and recomputes the ratio of the two medians or means for each draw. A zero or negative baseline estimate in a draw leaves the interval unavailable.
+- **Saved runs.** `--merge a.json b.json --json pooled.json` pools each cell's samples from the runs that contain it, including cells added by later runs. The commit and build digest must match. The digest covers Relay's build identity and launcher, checked before and after the trials. A shared cell must use the same family, units and estimator in every run. Older reports without digests still work with `--compare a.json --current b.json`.
 - **What the stubs leave out.** The stubs start in about 20 ms (a real Codex or Claude Code CLI
   takes longer) and answer at once; the Codex stub reports relay's network canary without running
   it. Cells measure relay's time around them, not a real agent's.

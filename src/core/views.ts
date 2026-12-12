@@ -9,7 +9,7 @@ import type { Usage } from "../backends/types.js";
 import { elicitationState, pendingRequests, requestView } from "./approvals.js";
 import type { Instance, Json } from "./caller.js";
 import { harnessHome } from "./config.js";
-import { ACTIVE, getNode, getRun, nodeTurns, now, reap, runNodes, speedAfter, turnReports, workCwd, type NodeRow, type TurnRow } from "./db.js";
+import { ACTIVE, getNode, getRun, now, progressTurns, reap, runNodes, speedAfter, turnReports, workCwd, type NodeRow, type TurnRow } from "./db.js";
 import { liveness } from "./liveness.js";
 import { outcomeView, removedBranch, resultNow } from "./outcome.js";
 import { discussionParams, reviewParams, sessionParams, speedOf } from "./params.js";
@@ -17,6 +17,7 @@ import { extensionsSummary, extensionsView, PERSON_ROUTES } from "./extensions.j
 import { clipped, oneLine } from "./shown.js";
 import { targetDef, targetLabel } from "../targets/index.js";
 import { REPORTED_COMPLETION } from "./reported.js";
+import { shellQuote } from "./shell.js";
 
 /**
  * One line on how an item is getting on, for progress notifications: its status, how long it has
@@ -27,13 +28,13 @@ import { REPORTED_COMPLETION } from "./reported.js";
 export function progressLine(nodeId: string): string {
   const n = getNode(nodeId);
   if (!n) return `relay: ${nodeId} is not in the registry`;
-  const turns = nodeTurns(n.id);
+  const turns = progressTurns(n.id);
   const cur = turns.find((t) => t.status === "running") ?? turns.find((t) => t.status === "queued") ?? turns.at(-1);
   const secs = (ms: number) => (ms >= 3600_000 ? `${Math.floor(ms / 3600_000)}h${Math.floor((ms % 3600_000) / 60_000)}m` : ms >= 60_000 ? `${Math.floor(ms / 60_000)}m${Math.floor((ms % 60_000) / 1000)}s` : `${Math.round(ms / 1000)}s`);
   const parts = [`relay: ${n.id} ${n.status}`, secs(now() - (n.started_at ?? n.created_at))];
   if (cur) parts.push(`turn ${turns.indexOf(cur) + 1}${turns.length > 1 ? ` of ${turns.length}` : ""}`);
   const asking = pendingRequests(n.run_id).find((r) => r.node_id === n.id);
-  const tokens = usageOf(n.id, turns)?.total_tokens;
+  const tokens = usageOf(turns)?.total_tokens;
   if (typeof tokens === "number") parts.push(`${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tokens`);
   if (asking) parts.push(`waiting for approval ${asking.id}: ${clipped(asking.summary, 80)}`);
   else if (cur?.status === "running" && cur.activity && !withheld(n)) parts.push(`now: ${oneLine(cur.activity, 100)} (${secs(now() - (cur.activity_at ?? now()))} ago)`);
@@ -136,7 +137,7 @@ function withheld(n: NodeRow, params = sessionParams(n)): string | null {
  * A session's token usage across its turns, as its agent reported it. Codex reports its thread's
  * running total, so its latest report is the session's; Claude reports each turn's own, so they are added up.
  */
-function usageOf(nodeId: string, turns: Pick<TurnRow, "usage_json">[] = turnReports(nodeId)): Json | null {
+function usageOf(turns: Pick<TurnRow, "usage_json">[]): Json | null {
   const reports = turns.filter((t) => t.usage_json).map((t) => JSON.parse(t.usage_json!) as Usage);
   if (!reports.length) return null;
   const last = reports.at(-1)!;
@@ -166,11 +167,16 @@ export function speedView(n: NodeRow, turns?: Pick<TurnRow, "usage_json">[]): Js
   const requested = speedOf(n);
   const next = speedAfter(n);
   if (requested === "standard" && next === "standard") return null;
-  const last = (turns ?? turnReports(n.id)).filter((t) => t.usage_json).map((t) => JSON.parse(t.usage_json!) as Usage).filter((u) => u.speed_report).at(-1);
+  const reports = turns ?? turnReports(n.id);
+  let last: Usage | undefined;
+  for (let i = reports.length - 1; i >= 0; i--) {
+    const raw = reports[i].usage_json;
+    if (!raw) continue;
+    const usage = JSON.parse(raw) as Usage;
+    if (usage.speed_report) { last = usage; break; }
+  }
   return { requested, ...(next !== requested ? { next } : {}), ...(last?.speed_requested === requested ? { reported: last.speed_report } : {}) };
 }
-
-const shellQuote = (p: string) => `'${p.replace(/'/g, "'\\''")}'`;
 
 /**
  * How to open a finished job's or thread's session in the user's own CLI, and what that means: it
@@ -209,10 +215,11 @@ export function notesView(n: NodeRow): Json {
 
 export function nodeView(n: NodeRow, withResult = true): Json {
   const end = n.ended_at ?? now();
+  const notes = notesView(n);
   const view: Json = {
     id: n.id, kind: n.kind, target: n.target, families: familiesOf(n), mode: n.mode, depth: n.depth, status: n.status,
     parent: n.parent_id, elapsed_s: Math.round((end - (n.started_at ?? n.created_at)) / 1000), task: oneLine(n.task, 100),
-    ...notesView(n),
+    ...notes,
   };
   if (n.target && !targetDef(n.target).qualified) view.target_label = targetLabel(targetDef(n.target));
   // A Codex session whose latest turn ran with raw network (stage 2): its commands were confined by
@@ -240,11 +247,11 @@ export function nodeView(n: NodeRow, withResult = true): Json {
   // What it is doing is left out while held, as its log is.
   const live = liveness(n, { activity: !held });
   if (live) view.liveness = live;
-  if (withResult && settledNow && res && !held) view.result = { ...res, ...notesView(n) };
+  if (withResult && settledNow && res && !held) view.result = { ...res, ...notes };
   // The session's turns, read once for its usage, its speed and what is queued.
   const turns = turnReports(n.id);
-  const usage = usageOf(n.id, turns);
-  if (usage && !held) view.usage = usage;
+  const usage = held ? null : usageOf(turns);
+  if (usage) view.usage = usage;
   const speed = speedView(n, turns);
   if (speed) view.speed = speed;
   if (withResult && settledNow && !held) {
@@ -270,7 +277,12 @@ export function renderTree(runId: string, built?: { nodes: NodeRow[]; views: Jso
   const views = built?.views;
   const run = getRun(runId)!;
   const lines = [`${run.id}  ${run.status}  ${run.root_cwd}`];
-  const open = pendingRequests(runId);
+  const open = new Map<string, ReturnType<typeof pendingRequests>>();
+  for (const r of pendingRequests(runId)) {
+    const list = open.get(r.node_id);
+    if (list) list.push(r);
+    else open.set(r.node_id, [r]);
+  }
   // Each item's children in the order runNodes gives them.
   const children = new Map<string | null, { n: NodeRow; at: number }[]>();
   nodes.forEach((n, at) => {
@@ -296,7 +308,7 @@ export function renderTree(runId: string, built?: { nodes: NodeRow[]; views: Jso
         const files = (live.files_touched?.length ?? 0) + (live.files_touched_more ?? 0);
         lines.push(`${indent}${last ? "   " : "│  "}   · ${live.activity ? `${oneLine(live.activity, 70)}, ` : ""}quiet ${live.quiet_s}s${live.files_touched ? `, ${files} file${files === 1 ? "" : "s"} changed` : ""}`);
       }
-      for (const r of open.filter((r) => r.node_id === n.id)) {
+      for (const r of open.get(n.id) ?? []) {
         lines.push(`${indent}${last ? "   " : "│  "}   ! needs approval ${r.id}: ${clipped(r.summary, 80)}`);
       }
       if (n.status === "lost" && n.agent_pgid) lines.push(`${indent}${last ? "   " : "│  "}   ! an agent process (group ${n.agent_pgid}) may still be running`);

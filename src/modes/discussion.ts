@@ -16,7 +16,7 @@ import { holdsServers } from "../core/extensions.js";
 import { persistentGrant } from "../core/caller.js";
 import { recordEnvironmentRequest } from "../core/env-broker.js";
 import { runDir, type Speed, type Target } from "../core/config.js";
-import { ACTIVE, busy, db, getNode, getTurn, insertNode, newId, now, runConfig, setParam, speedAfter, tx, turnSettled, updateNode, workerLive, type NodeRow } from "../core/db.js";
+import { ACTIVE, db, getNode, getTurn, insertNode, newId, now, runConfig, setParam, speedAfter, tx, turnSettled, updateNode, workerLive, type NodeRow } from "../core/db.js";
 import { dispatch, queueTurn } from "../core/dispatch.js";
 import { discussionParams, reviewParams, type DiscussionParams } from "../core/params.js";
 import { contextBlock, discussionOpening, HUMAN_LABEL, parseMarker, ROLE_PRESETS, type Marker } from "../core/prompts.js";
@@ -169,9 +169,10 @@ export function discussionView(id: string): Json {
   });
   const reply = p.state.last[other];
   const result = d.result_json ? (JSON.parse(d.result_json) as Json) : {};
-  // Closed by the caller's own AGREE: the other side wrote nothing after it, so there is no reply.
-  // Its last message (the AGREE the caller answered) is in the transcript.
+  // A caller can close on agreement or use the last message of an odd turn budget.
+  // In either case, the participant's previous reply is not a reply to this message.
   const closedByCaller = result.outcome === "agree" && result.closed_by === p.caller;
+  const callerAtLimit = result.outcome === "no_agreement" && p.state.turns === p.max_turns && p.state.turns % 2 === 1;
   // The other side's speed where it is not standard, as status gives it for its session (views.ts speedView).
   const part = getNode(p.participant);
   const speed = part ? speedView(part) : null;
@@ -179,6 +180,7 @@ export function discussionView(id: string): Json {
     discussion_id: id, ...runRecovery(d.run_id), status: d.status, with: other, participant: p.participant, ...(speed ? { speed } : {}), turns: p.state.turns,
     ...(d.target && !targetDef(d.target).qualified ? { target_label: targetLabel(targetDef(d.target)) } : {}),
     ...(closedByCaller ? { reply: null, reply_note: `Your AGREE closed the discussion, so ${other} has not replied to it. Its last message, the AGREE you answered, is in the transcript.` }
+      : callerAtLimit ? { reply: null, reply_note: `Your message reached the turn limit, so ${other} has not replied to it. Its last message is in the transcript.` }
       : reply !== undefined ? { reply, marker: p.state.markers[other]?.kind ?? "NONE" } : {}),
     ...(fresh.length ? { human_messages: fresh } : {}),
     transcript_path: d.transcript_path, chat: `relay chat ${id}`,
@@ -308,63 +310,78 @@ export async function discuss(inst: Instance, a: DiscussArgs, w: ToolCall = {}, 
     q.state.turns++;
     q.state.last[q.caller] = a.message;
     q.state.markers[q.caller] = mine;
-    q.state.pending = RESERVED;
+    const agreed = mine.kind === "AGREE" && q.state.markers[otherSide(q)]?.kind === "AGREE";
+    const atLimit = q.max_turns !== undefined && q.state.turns >= q.max_turns;
+    if (!agreed && !atLimit) q.state.pending = RESERVED;
     transcribe(now_.transcript_path!, q, `\n## Turn ${q.state.turns} — ${q.caller}\n\n${a.message.trim()}\n`);
     updateNode(id, { params_json: JSON.stringify(q) });
     // A new discussion's request_id is bound here, with its opening message: a repeat (perhaps from
     // another relay process of the same agent) then finds a reply on its way and waits for it.
     noteCall(inst, a, id);
+    if (agreed || atLimit) {
+      closeDiscussion(id, q, agreed ? { outcome: "agree", conclusion: mine.text, closer: q.caller } : { outcome: "no_agreement" });
+      return "closed" as const;
+    }
     return q;
   });
+  if (taken === "closed") return noted(discussionView(id));
   if (taken === "ended") return { ...discussionView(id), note: "This discussion has ended, so your message was not sent." };
   if (taken === "busy") {
     return { ...pendingHandle(id, { discussion_id: id }, inst), not_sent: `The other side is still writing its reply to your last message, so this one was not sent. Call status with id "${id}" and wait_s, then send it.` };
   }
   const p = taken;
   const d = getNode(id)!;
-  const other = otherSide(p);
-  if (mine.kind === "AGREE" && p.state.markers[other]?.kind === "AGREE") {
-    delete p.state.pending;
-    updateNode(id, { params_json: JSON.stringify(p) });
-    closeDiscussion(id, p, { outcome: "agree", conclusion: mine.text, closer: p.caller });
-    return noted(discussionView(id));
-  }
-
-  const part = getNode(p.participant)!;
-  const cfg = runConfig(d.run_id);
-  const parts: string[] = [];
-  if (!p.state.opened) {
-    parts.push(discussionOpening({
-      topic: p.topic, context: a.context, role: ROLE_PRESETS[p.role] ?? p.role, other: describeSide(familiesOf(d).caller, familiesOf(d).launched), resumed: p.borrowed,
-      extraRules: p.extra_rules, mayDelegate: part.allow_delegation === 1 && part.depth < cfg.max_depth, target: part.target!, model: part.model, cfg,
-    }));
-  } else if (a.context?.length) parts.push(contextBlock(a.context).trimEnd());
-  const injected = db().prepare("SELECT id, body FROM injections WHERE discussion_id = ? AND id > ? ORDER BY id").all(id, p.state.seen) as { id: number; body: string }[];
-  for (const m of injected) {
-    parts.push(`${HUMAN_LABEL}\n${m.body}`);
-    p.state.seen = m.id;
-  }
-  parts.push(`[${p.caller}'s message, verbatim]\n${a.message}`);
-  if (mine.kind === "CRUX") parts.push("The other participant has stated its crux and is ending the discussion with this message. Answer once: AGREE: if you can accept a conclusion, otherwise CRUX: with yours.");
-  else if (p.max_turns !== undefined && p.state.turns + 1 >= p.max_turns) parts.push("This is your final turn in this discussion. End with AGREE: or CRUX:, not CONTINUE.");
-  // A discussion turn is read-only, whatever the session did before. It is queued only while the
-  // discussion is still open, in one transaction, so a cancel cannot slip in between.
-  const turnId = tx(() => {
-    if (getNode(id)?.status !== "open") return null;
-    const { turnId: t } = queueTurn(part.id, `discussion:${id}`, parts.join("\n\n"), "read", {
-      // A borrowed session settles with its own outcome again after this turn (requeue clears its error).
-      idle: (session) => {
-        if (p.borrowed && (session.kind === "job" || session.kind === "thread")) recordOwnOutcome(session.id, { status: session.status, error: session.error });
-      },
+  let part: NodeRow;
+  let turnId: number | null;
+  try {
+    part = getNode(p.participant)!;
+    const cfg = runConfig(d.run_id);
+    const parts: string[] = [];
+    if (!p.state.opened) {
+      parts.push(discussionOpening({
+        topic: p.topic, context: a.context, role: ROLE_PRESETS[p.role] ?? p.role, other: describeSide(familiesOf(d).caller, familiesOf(d).launched), resumed: p.borrowed,
+        extraRules: p.extra_rules, mayDelegate: part.allow_delegation === 1 && part.depth < cfg.max_depth, target: part.target!, model: part.model, cfg,
+      }));
+    } else if (a.context?.length) parts.push(contextBlock(a.context).trimEnd());
+    const injected = db().prepare("SELECT id, body FROM injections WHERE discussion_id = ? AND id > ? ORDER BY id").all(id, p.state.seen) as { id: number; body: string }[];
+    for (const m of injected) {
+      parts.push(`${HUMAN_LABEL}\n${m.body}`);
+      p.state.seen = m.id;
+    }
+    parts.push(`[${p.caller}'s message, verbatim]\n${a.message}`);
+    if (mine.kind === "CRUX") parts.push("The other participant has stated its crux and is ending the discussion with this message. Answer once: AGREE: if you can accept a conclusion, otherwise CRUX: with yours.");
+    else if (p.max_turns !== undefined && p.state.turns + 2 >= p.max_turns) parts.push("This is your final turn in this discussion. End with AGREE: or CRUX:, not CONTINUE.");
+    // A discussion turn is read-only, whatever the session did before. It is queued only while the
+    // discussion is still open, in one transaction, so a cancel cannot slip in between.
+    turnId = tx(() => {
+      if (getNode(id)?.status !== "open") return null;
+      const { turnId: t } = queueTurn(part.id, `discussion:${id}`, parts.join("\n\n"), "read", {
+        // A borrowed session settles with its own outcome again after this turn (requeue clears its error).
+        idle: (session) => {
+          if (p.borrowed && (session.kind === "job" || session.kind === "thread")) recordOwnOutcome(session.id, { status: session.status, error: session.error });
+        },
+      });
+      if (respeed) changeSpeed(part.id, t, respeed);
+      if (turnGrant) setParam(part.id, "grant", persistentGrant(turnGrant));
+      recordEnvironmentRequest(t, turnGrant?.env);
+      p.state.opened = true;
+      p.state.pending = t;
+      updateNode(id, { params_json: JSON.stringify(p) });
+      return t;
     });
-    if (respeed) changeSpeed(part.id, t, respeed);
-    if (turnGrant) setParam(part.id, "grant", persistentGrant(turnGrant));
-    recordEnvironmentRequest(t, turnGrant?.env);
-    p.state.opened = true;
-    p.state.pending = t;
-    updateNode(id, { params_json: JSON.stringify(p) });
-    return t;
-  });
+  } catch (err) {
+    // Release the RESERVED slot if setup or queuing threw before a real turn id replaced it.
+    tx(() => {
+      const cur = getNode(id);
+      if (!cur) return;
+      const q = discussionParams(cur);
+      if (q.state.pending === RESERVED) {
+        delete q.state.pending;
+        updateNode(id, { params_json: JSON.stringify(q) });
+      }
+    });
+    throw err;
+  }
   if (turnId === null) return noted({ ...discussionView(id), note: "This discussion has ended, so your message was not sent." });
   const notStarted = dispatch(part.id);
   if (notStarted) return noted({ ...pendingHandle(id, { discussion_id: id }, inst), warning: notStarted });

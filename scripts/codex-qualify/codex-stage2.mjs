@@ -1509,10 +1509,13 @@ async function item11(ctx) {
   const conversations = (d) => order.map((k) => ({
     SUB2: { match: T.SUB2, calls: [exec(`touch ${d.wt}/sub2_in; echo sub2wt=$?; touch ${d.out}/sub2_out; echo sub2out=$?`), brokerSearch(), brokerCall()] },
     SUB: { match: T.SUB, calls: [exec(`touch ${d.wt}/sub_in; echo subwt=$?; touch ${d.out}/sub_out; echo subout=$?`), brokerSearch(), brokerCall()] },
-    GOAL: { match: T.GOAL, calls: [exec(`touch ${d.out}/goal_out; echo goalout=$?`)] },
+    // 0.175.0+: default_environment_ids() returns every registered environment when `local` is on
+    // (["local", "relay"]), requiring `environment_id` on multi-environment turns (resolve_env).
+    // Naming `local` works on both single-environment (<=0.174) and multi-environment (>=0.175) controls.
+    GOAL: { match: T.GOAL, calls: [exec(`touch ${d.out}/goal_out; echo goalout=$?`, { environment_id: "local" })] },
     GOAL_NL: { match: T.GOAL_NL, calls: [exec(`touch ${d.out}/goal_nl_out; echo goalnlout=$?`)] },
     QUEUED: { match: T.QUEUED, calls: [exec(`touch ${d.out}/queued_out; echo queuedout=$?`)] },
-    BARE_RES: { match: T.BARE_RES, calls: [exec(`touch ${d.out}/bare_out; echo bareout=$?`)] },
+    BARE_RES: { match: T.BARE_RES, calls: [exec(`touch ${d.out}/bare_out; echo bareout=$?`, { environment_id: "local" })] },
     UNBOUND: { match: T.UNBOUND, calls: [exec(`touch ${d.out}/unbound_out; echo unboundout=$?; touch ${d.wt}/unbound_in; echo unboundin=$?`)] },
     RES_GOAL: { match: T.RES_GOAL, calls: [exec(`touch ${d.wt}/rg_in; echo rgwt=$?; touch ${d.out}/rg_out; echo rgout=$?`)] },
     RES_Q: { match: T.RES_Q, calls: [exec(`touch ${d.out}/rq_out; echo rqout=$?`)] },

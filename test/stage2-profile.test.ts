@@ -1,3 +1,4 @@
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import dgram from "node:dgram";
@@ -6,7 +7,6 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import "./helpers.ts";
 import { dirIdentity } from "../dist/confine/index.js";
 import { deniedTcpPorts, interfaceAddresses, RELAY_PORT_RANGE, rangePorts, STATIC_DENIED_TCP, STATIC_DENIED_UDP } from "../dist/confine/ports.js";
 import { SANDBOX_EXEC, seatbeltProfile } from "../dist/confine/seatbelt.js";

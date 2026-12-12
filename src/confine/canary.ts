@@ -228,6 +228,20 @@ function wireCheck(c: NativeCheck): Record<string, unknown> {
 
 const ERRNO_NAMES = new Map(Object.entries(os.constants.errno).map(([k, v]) => [v, k]));
 
+const activeChildren = new Set<ReturnType<typeof spawn>>();
+const trackChild = (c: ReturnType<typeof spawn>) => {
+  activeChildren.add(c);
+  c.once("close", () => activeChildren.delete(c));
+  c.once("error", () => activeChildren.delete(c));
+  return c;
+};
+const killActiveChildren = () => {
+  for (const c of activeChildren) {
+    try { c.kill("SIGKILL"); } catch {}
+  }
+  activeChildren.clear();
+};
+
 /** Runs the native checks in one osascript process: name to outcome. */
 function native(checks: Record<string, NativeCheck>): Promise<Record<string, string>> {
   const names = Object.keys(checks);
@@ -237,7 +251,7 @@ function native(checks: Record<string, NativeCheck>): Promise<Record<string, str
     // A MIB travels as base64 of its 32-bit integers, which the script hands to sysctl as bytes.
     // So does a socket address, built here (struct sockaddr_un: length, family, path).
     const wire = Object.fromEntries(Object.entries(checks).map(([n, c]) => [n, wireCheck(c)]));
-    const c = spawn("/usr/bin/osascript", ["-l", "JavaScript", "-e", NATIVE_SCRIPT, JSON.stringify(wire)], { stdio: ["ignore", "pipe", "pipe"] });
+    const c = trackChild(spawn("/usr/bin/osascript", ["-l", "JavaScript", "-e", NATIVE_SCRIPT, JSON.stringify(wire)], { stdio: ["ignore", "pipe", "pipe"] }));
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => (c.kill("SIGKILL"), all("timeout")), NATIVE_TIMEOUT_MS);
@@ -467,19 +481,19 @@ async function step(s: CanaryStep): Promise<string> {
         return outcomes.includes("allowed") ? "allowed" : outcomes.includes("timeout") ? "timeout" : outcomes[0];
       }
       case "exec":
-        return await withTimeout(
-          new Promise<string>((resolve) => {
-            const c = spawn(s.command, s.args, { stdio: ["ignore", "ignore", "pipe"] });
-            let stderr = "";
-            c.stderr!.on("data", (d) => (stderr += d));
-            c.once("error", (e) => resolve(errCode(e)));
-            c.once("close", (code, signal) => {
-              const why = stderr.trim().replace(/\s+/g, " ").slice(0, 300);
-              resolve(code === 0 ? "allowed" : signal ? `signal ${signal}` : `exit ${code}${why ? `: ${why}` : ""}`);
-            });
-          }),
-          s.timeoutMs,
-        );
+        return await new Promise<string>((resolve) => {
+          const c = trackChild(spawn(s.command, s.args, { stdio: ["ignore", "ignore", "pipe"] }));
+          let stderr = "";
+          let done = false;
+          const finish = (v: string) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+          const timer = setTimeout(() => { try { c.kill("SIGKILL"); } catch {} finish("timeout"); }, s.timeoutMs);
+          c.stderr!.on("data", (d) => (stderr += d));
+          c.once("error", (e) => finish(errCode(e)));
+          c.once("close", (code, signal) => {
+            const why = stderr.trim().replace(/\s+/g, " ").slice(0, 300);
+            finish(code === 0 ? "allowed" : signal ? `signal ${signal}` : `exit ${code}${why ? `: ${why}` : ""}`);
+          });
+        });
       case "native":
         return "native steps run together";
     }
@@ -510,5 +524,6 @@ const settled = Promise.all([
 if (Number.isFinite(deadlineMs) && deadlineMs > 0) await Promise.race([settled, new Promise((r) => setTimeout(r, deadlineMs))]);
 else await settled;
 for (const n of [...names, ...Object.keys(nativeChecks)]) got[n] ??= "timeout";
+killActiveChildren();
 // Exit once the line is written: on macOS a pipe's writes are asynchronous, and exiting at once can lose it.
 process.stdout.write(JSON.stringify(got) + "\n", () => process.exit(0));

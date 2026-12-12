@@ -6,9 +6,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { harness, claudeFloorDeny, claudeReadDeny, type Harness } from "./helpers.ts";
 import { userDenyRules } from "../dist/backends/claude.js";
 import { HARNESS_CONFIG } from "../dist/confine/seatbelt.js";
-import { harness, claudeFloorDeny, claudeReadDeny, type Harness } from "./helpers.ts";
 
 const settingsOf = (start: { argv: string[] }) => JSON.parse(fs.readFileSync(start.argv[start.argv.indexOf("--settings") + 1], "utf8"));
 const writeUserSettings = (dir: string, content: unknown) => {

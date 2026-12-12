@@ -123,7 +123,8 @@ function planDesktop(run: Run): Plan {
   // Claude Code's config. A running app rewrites that file from memory, so it must be quit first.
   const file = desktopConfigFile();
   const removing = run.verb === "uninstall";
-  const env = desktopEnvPath(config().targets);
+  const targets = config().targets;
+  const env = desktopEnvPath(targets);
   // The app does not inherit the shell PATH; relay needs node, git, claude and codex on it.
   // --desktop tells the server it is this entry (src/mcp/server.ts hostFromArgs).
   const entry = { command: LAUNCHER, args: ["mcp", "--host", "claude", "--desktop"], env: { PATH: env.value } };
@@ -134,7 +135,7 @@ function planDesktop(run: Run): Plan {
     say(`# ${at}:\n${JSON.stringify(entry, null, 2)}`);
     say(`# ${SHARED}`);
     for (const name of env.missing) {
-      say(`WARNING: ${name} was not found${name === "git" ? " on PATH" : ` (looked for \`${config().targets[name as Target].bin}\`)`}, so the PATH above does not lead to it and relay started by the desktop app will not find it. Install it and run this again.`);
+      say(`WARNING: ${name} was not found${name === "git" ? " on PATH" : ` (looked for \`${targets[name as Target].bin}\`)`}, so the PATH above does not lead to it and relay started by the desktop app will not find it. Install it and run this again.`);
     }
   }
 
@@ -151,7 +152,7 @@ function planDesktop(run: Run): Plan {
     else {
       servers = probe.servers!;
       found = judge(servers[DESKTOP_ENTRY], entry);
-      old = judge(servers[OLD_ENTRY], entry);
+      old = judge(servers[OLD_ENTRY], entry, { rewrite: true });
     }
     const no = objection(at, found, run.force, removing ? "remove" : "replace");
     if (no) problems.push(no);

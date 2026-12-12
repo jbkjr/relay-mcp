@@ -1,3 +1,4 @@
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
@@ -9,7 +10,6 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { test as nodeTest, type TestContext, type TestOptions } from "node:test";
-import "./helpers.ts";
 import { LiveScope } from "./live-scope.ts";
 import { codexBackend, codexFlags } from "../dist/backends/codex.js";
 import { setCodexHomeConfigForTests } from "../dist/backends/codex-pin.js";

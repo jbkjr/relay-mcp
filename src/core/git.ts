@@ -305,13 +305,13 @@ export function treeState(at: GitAt, env: Record<string, string> = {}): "clean" 
  * it, so relay does not stage a tree that contains one. A submodule checked out the usual way
  * keeps its git directory inside the main repository's, where a job cannot write, and is fine.
  */
-export function untrustedNestedRepos(at: GitAt): string[] | null {
+export function untrustedNestedRepos(at: GitAt, cachedStatus?: ReturnType<typeof git>): string[] | null {
   const worktree = typeof at === "string" ? at : at.worktree;
   const common = typeof at === "string" ? commonDirOf(at) : at.commonDir;
   // NUL-separated output, so that a name with spaces or quotes is read as it is, not as git quotes it.
   const links = git(at, ["ls-files", "-s", "-z"]);
   // git does not list the files of an untracked nested repository, only its directory.
-  const status = git(at, ["status", "--porcelain", "-z", "--untracked-files=all"]);
+  const status = cachedStatus ?? git(at, ["status", "--porcelain", "-z", "--untracked-files=all"]);
   // Not knowing is not the same as finding none.
   if (!common || !links.ok || !status.ok) return null;
   const gitlinks = names(links).filter((l) => l.startsWith("160000 ")).map((l) => l.slice(l.indexOf("\t") + 1));
@@ -360,7 +360,9 @@ function excludeContextDir(common: string): string | null {
   const exclude = path.join(info, "exclude");
   const line = `${CONTEXT_DIR}/`;
   try {
-    if (!fs.existsSync(info) && !isLink(info)) fs.mkdirSync(info);
+    if (!fs.existsSync(info) && !isLink(info)) {
+      try { fs.mkdirSync(info); } catch (err) { if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err; }
+    }
     if (!fs.lstatSync(info).isDirectory()) return `${info} is not a directory, and relay does not write through links there`;
     let fd: number;
     try {
@@ -417,8 +419,10 @@ export function createWorktree(
   // (extensions.worktreeConfig, config.worktree) can name a filter the caller's own context does
   // not show; the checkout of the new worktree runs it. Admit that exact context too, not just the
   // caller's, before adding.
-  const mainFilters = filterRefusal(repo, trustFilters);
-  if (mainFilters) return { error: mainFilters };
+  if (typeof from.at !== "string" || from.at !== repo) {
+    const mainFilters = filterRefusal(repo, trustFilters);
+    if (mainFilters) return { error: mainFilters };
+  }
 
   const branch = `relay/${jobId}`;
   const worktree = worktreeDir(runId, jobId);
@@ -430,7 +434,7 @@ export function createWorktree(
 
   // The caller's position in its checkout, told to the agent rather than used as its directory. Only
   // a path that leaves the checkout is dropped: a directory merely named "..something" is inside it.
-  const rel = path.relative(fs.realpathSync(from.top), fs.realpathSync(callerCwd));
+  const rel = path.relative(fs.realpathSync.native(from.top), fs.realpathSync.native(callerCwd));
   const outside = rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
   const subdir = outside ? "" : rel.split(path.sep).join("/");
   return { repo, worktree, subdir, branch, baseSha: head.out, callerDirty: treeState(from.at) !== "clean" };
@@ -457,10 +461,10 @@ export function checkpoint(at: JobTree, label: string, trustFilters = false): { 
   if (mergeInProgress(at) || unmerged.length) {
     return { sha: null, error: "the worktree has an unfinished merge, so relay did not commit it; the work is still in the worktree" };
   }
-  const state = treeState(at);
-  if (state === "unknown") return { sha: null, error: "git could not report the worktree's state, so relay did not commit it; any work is still in the worktree" };
-  if (state === "clean") return { sha: null };
-  const nested = untrustedNestedRepos(at);
+  const status = git(at, ["status", "--porcelain", "-z", "--untracked-files=all"]);
+  if (!status.ok) return { sha: null, error: "git could not report the worktree's state, so relay did not commit it; any work is still in the worktree" };
+  if (!status.raw) return { sha: null };
+  const nested = untrustedNestedRepos(at, status);
   if (nested === null) return { sha: null, error: "git could not report what is in the worktree, so relay did not commit it; the work is still in the worktree" };
   if (nested.length) {
     return { sha: null, error: `the worktree contains a nested git repository (${nested.join(", ")}), which relay will not run git in, so relay did not commit the work; it is still in the worktree` };

@@ -32,7 +32,7 @@ export function createEscalationRuntime(o: {
     const effective = !grant ? null : turn?.access === "write" ? standing : standing.network ? { network: true } : null;
     return !node || !turn || escalationDigest(effective) !== baselineHash ? "the standing baseline grant changed since source launch; request a fresh turn" : null;
   };
-  const bindings = new Map<string, { id: string; digest: string; signal: AbortSignal; cancel: () => void }>();
+  const bindings = new Map<string, { id: string; digest: string; canonical: EscalationCanonical; signal: AbortSignal; cancel: () => void }>();
   let disposed = false;
   const abandon = (c: EscalationCanonical) => {
     const b = bindings.get(c.request_id); if (!b) return;
@@ -73,7 +73,7 @@ export function createEscalationRuntime(o: {
         remainingMs: remaining, pendingMs: c.approval_deadline_ms - Date.now(), escalation: { requestId: c.request_id, digest },
       });
       const cancel = () => abandon(c);
-      bindings.set(c.request_id, { id: r.id, digest: r.digest, signal, cancel });
+      bindings.set(c.request_id, { id: r.id, digest: r.digest, canonical: c, signal, cancel });
       signal.addEventListener("abort", cancel, { once: true });
       if (signal.aborted) { cancel(); throw new Error("escalation call cancelled during preparation"); }
       return { id: r.id, digest: r.digest };
@@ -106,11 +106,14 @@ export function createEscalationRuntime(o: {
   };
   return { runtime, dispose() {
     disposed = true;
-    for (const [requestId, b] of bindings) {
-      const row = getRequest(requestId), d = row && escalationDetail(row.detail_json);
-      const r = getOverlay(getNode(o.nodeId)!.run_id, b.id);
-      // A delivered handoff is owned by the worker after handle.done, not by the broker.
-      if (d && r.receipt?.delivered !== true) abandon(d.escalation);
+    for (const [, b] of bindings) {
+      try {
+        const r = getOverlay(b.canonical.run_id, b.id);
+        // A delivered handoff is owned by the worker after handle.done, not by the broker.
+        if (r.receipt?.delivered !== true) abandon(b.canonical);
+      } catch {
+        // Run/overlay already cleaned up.
+      }
       b.signal.removeEventListener("abort", b.cancel);
     }
   } };

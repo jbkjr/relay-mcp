@@ -20,8 +20,6 @@ import {
 // install and uninstall (doctor is in install/doctor.ts). What they share is in install/common.ts,
 // and each host's own part (its registration, its plugin kit, its doctor lines) in src/hosts/.
 
-export { usageError };
-
 type Link = { state: "absent" | "identical" } | { state: "own"; target: string } | { state: "foreign"; note: string };
 
 /**

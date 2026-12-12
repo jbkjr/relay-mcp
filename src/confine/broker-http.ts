@@ -9,9 +9,9 @@ import { brokerCore, MAX_MESSAGE, TURN_ENDED, type BrokerTurn } from "./broker-c
 import { tcpPeerLookup, type TcpPeerCheck, type TcpPeerResult } from "./peer.js";
 import { sameProcess, type Proc } from "../core/procs.js";
 import { redactor, registerTurnSecret } from "../core/secrets.js";
-import { BROKER_SERVER_NAME, BROKER_TOKEN_ENV } from "./broker-names.js";
+import { BROKER_TOKEN_ENV } from "./broker-names.js";
 
-export { BROKER_SERVER_NAME, BROKER_TOKEN_ENV };
+export { BROKER_TOKEN_ENV };
 export const BROKER_SESSION_CAP = 8;
 const PENDING_CAP = 16, HEAD_CAP = 8192, DEADLINE_MS = 2000;
 // Each lsof invocation has its own 2 s kill timeout. Allow callback/reap overhead,
@@ -88,6 +88,9 @@ export class SessionGate implements Transport {
       const finish = () => settle(true), close = () => settle(res.writableFinished);
       res.once("finish", finish); res.once("close", close); res.once("error", close);
     }));
+  }
+  clearReceipt(id: string | number): void {
+    this.writes.delete(id);
   }
   async send(message: JSONRPCMessage, options?: TransportSendOptions) {
     const id = "id" in message && ("result" in message || "error" in message) ? message.id : undefined;
@@ -256,6 +259,7 @@ export async function openHttpBroker(turn: BrokerTurn, port: number, o: HttpBrok
   };
   const rpcError = (res: http.ServerResponse, id: string | number | null, message: string) => {
     if (res.destroyed || res.writableEnded) return;
+    if (res.headersSent) { res.destroy(); return; }
     // Codex's HTTP adapter accepts JSON-RPC errors on 4xx too, but rmcp drops
     // id:null errors and keeps waiting for the call's id. If input cannot be
     // correlated, fail the HTTP send instead of delivering an id-less message.
@@ -380,9 +384,14 @@ export async function openHttpBroker(turn: BrokerTurn, port: number, o: HttpBrok
         await session.server.connect(created.gate);
         if (req.aborted || session.retired || refusal()) { await retire(session); rpcError(res, id, "relay's turn has ended"); return; }
       }
-      if (id !== null && body && typeof body === "object" && "method" in body && body.method === "tools/call"
-        && "params" in body && (body.params as { name?: string })?.name === "escalate") session.gate.trackReceipt(id, res);
-      await session.transport.handleRequest(req, res, body);
+      const trackedEscalationId = id !== null && body && typeof body === "object" && "method" in body && body.method === "tools/call"
+        && "params" in body && (body.params as { name?: string })?.name === "escalate" ? id : null;
+      if (trackedEscalationId !== null) session.gate.trackReceipt(trackedEscalationId, res);
+      try {
+        await session.transport.handleRequest(req, res, body);
+      } finally {
+        if (trackedEscalationId !== null) session.gate.clearReceipt(trackedEscalationId);
+      }
       // Invalid initialize must not leave an unissued reservation in the live cap.
       if (!session.id) await retire(session);
     } catch (err) {

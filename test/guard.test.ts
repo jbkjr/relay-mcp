@@ -96,12 +96,26 @@ test("test guard: a harness runs relay and its agents with a scratch HOME, and n
   }
 });
 
-test("test guard: every test file loads the helpers, so that each runs with the scratch HOME", () => {
+test("test guard: every test file loads the helpers before any dist module, so that each runs with the scratch HOME", () => {
   const dir = import.meta.dirname;
   // The environment-authority fixture must capture its synthetic root before loading any relay
   // module (helpers imports config). It creates/restores HOME itself before dynamic imports.
-  const missing = fs.readdirSync(dir).filter((f) => f.endsWith(".test.ts") && f !== "tool-env-consent.test.ts" && !/from "\.\/helpers\.ts"|import "\.\/helpers\.ts"/.test(fs.readFileSync(path.join(dir, f), "utf8")));
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith(".test.ts") && f !== "tool-env-consent.test.ts");
+  const missing: string[] = [];
+  const late: string[] = [];
+  const helperRe = /^\s*import\s+(?:[^;]*?\s+from\s+)?["']\.\/(?:helpers|process-home)\.ts["'];?/gm;
+  const distRe = /^\s*import\s+(?!type\b)(?:[^;]*?\s+from\s+)?["']\.\.\/dist\/[^"']+["'];?/gm;
+  for (const f of files) {
+    const src = fs.readFileSync(path.join(dir, f), "utf8");
+    helperRe.lastIndex = 0;
+    distRe.lastIndex = 0;
+    const h = helperRe.exec(src);
+    if (!h) { missing.push(f); continue; }
+    const d = distRe.exec(src);
+    if (d && d.index < h.index) late.push(f);
+  }
   assert.deepEqual(missing, []);
+  assert.deepEqual(late, []);
 });
 
 test("guard: the scratch sweep removes only a dead run's trees of this user's, never a live run's or a link's target", async (t) => {
@@ -117,6 +131,8 @@ test("guard: the scratch sweep removes only a dead run's trees of this user's, n
   };
   const dead = make("relay-test-AAAAAA", DEAD);
   const deadOther = make("relay-x1-path-EEEEEE", DEAD);
+  const deadShortHome = make("rh123456", DEAD);
+  const deadShortWork = make("rw123456", DEAD);
   const live = make("relay-test-BBBBBB", LIVE);
   const legacy = make("relay-test-CCCCCC");
   const mine = make("relay-test-FFFFFF", process.pid);
@@ -126,7 +142,7 @@ test("guard: the scratch sweep removes only a dead run's trees of this user's, n
   const linkedOwner = make("relay-test-HHHHHH");
   fs.writeFileSync(path.join(root, "owner-elsewhere"), `${DEAD}\n`); fs.symlinkSync(path.join(root, "owner-elsewhere"), `${linkedOwner}.owner`);
   assert.deepEqual(sweepStaleScratch(root, { uid: process.getuid!() + 1, alive }), [], "another user's trees stay");
-  assert.deepEqual(sweepStaleScratch(root, { alive }).sort(), [dead, deadOther].sort());
+  assert.deepEqual(sweepStaleScratch(root, { alive }).sort(), [dead, deadOther, deadShortHome, deadShortWork].sort());
   assert.ok(!fs.existsSync(`${dead}.owner`));
   for (const d of [live, legacy, mine, junk, target, path.join(target, "home", "f"), linkedOwner]) assert.ok(fs.existsSync(d), d);
   assert.ok(fs.lstatSync(path.join(root, "relay-test-DDDDDD")).isSymbolicLink());

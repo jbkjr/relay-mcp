@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { CLI, forEachTarget, harness, INTERACTIVE_CLAUDE, task, terminalApprove } from "./helpers.ts";
 import { runsRelayCommand, requestRunsRelayCommand } from "../dist/core/relay-command.js";
 import { launchedTree } from "../dist/core/presence.js";
 import { genericApproval } from "../dist/backends/acp.js";
-import { CLI, forEachTarget, harness, INTERACTIVE_CLAUDE, task, terminalApprove } from "./helpers.ts";
 
 forEachTarget((target) => {
   // Claude's command requests are refused under the never floor before they are filed (core/approvals.ts),
@@ -132,10 +132,15 @@ test("approve boundary: recognizer defence in depth, and the accepted false posi
     assert.equal(runsRelayCommand(cmd as string | string[]), exp, `shell inline: ${JSON.stringify(cmd)}`);
   }
   // X2: `--` ends a wrapper's options; the next word is the command (after timeout's DURATION).
-  for (const c of ["env -- echo ok", "nice -- echo ok", "sudo -- echo ok", "timeout -- 5 echo ok", "stdbuf -- echo ok"]) {
+  for (const c of ["env -- echo ok", "nice -- echo ok", "sudo -- echo ok", "timeout -- 5 echo ok", "timeout 10s echo ok", "timeout -- 1.5m echo ok", "stdbuf -- echo ok"]) {
     assert.equal(runsRelayCommand(c), false, `end of options: ${c}`);
   }
   assert.equal(runsRelayCommand("printf x | env -- sh"), true, "the command after -- is still the interpreter");
+  assert.equal(runsRelayCommand("printf x | timeout 10s sh"), true, "timeout suffixed duration before an interpreter");
+  assert.equal(runsRelayCommand("timeout 10s relay approve q_1"), true, "timeout suffixed duration before relay");
+  assert.equal(runsRelayCommand("timeout -- 1.5m sh -c 'relay approve q_1'"), true, "timeout -- decimal duration before inline shell");
+  assert.equal(runsRelayCommand('env -S "echo ok"'), true, "env -S splits strings itself and fails closed");
+  assert.equal(runsRelayCommand('env --split-string="echo ok"'), true, "env --split-string fails closed");
   // X2: --name=value / -o=value is accepted only for a known value option of that wrapper.
   assert.equal(runsRelayCommand("printf x | timeout --signal=KILL 5 sh"), true, "known long value option with =");
   assert.equal(runsRelayCommand("printf x | stdbuf -o=L bash"), true, "known short value option with =");
@@ -201,5 +206,28 @@ test("approve boundary: relay approve is refused in a launched agent and without
     assert.equal(h.sql("SELECT status FROM requests WHERE id = ?", req.request_id)[0].status, "pending");
     // A person at a terminal who types back the printed code allows it.
     assert.equal(terminalApprove(h, req.request_id).json.decision, "allowed", "person types the code");
+  } finally { await h.close(); }
+});
+
+test("approve boundary: relay approve --job refuses a once-only request, and relay deny rejects --job", async () => {
+  const adds = { fileSystem: { read: null, write: null, entries: [{ path: { type: "path", path: "/w/cache" }, access: "write" }] } };
+  const h = await harness([{ match: "ONCE", steps: [{ request: { cmd: "npm ci", additionalPermissions: adds, availableDecisions: ["accept", "cancel"] } }, { reply: "{{last}}" }] }]);
+  try {
+    const job = await h.call("delegate", { target: "codex", task: "ONCE", mode: "write" });
+    const pending = await h.call("status", { id: job.job_id, wait_s: 20 });
+    const req = pending.needs_approval[0];
+    // Codex sandbox-addition requests are once-only: --job is rejected before asking for a terminal code.
+    const jobScope = spawnSync(process.execPath, [CLI, "approve", req.request_id, "--job"], { env: h.env, cwd: h.repo, encoding: "utf8" });
+    assert.equal(jobScope.status, 1, `${jobScope.stdout} ${jobScope.stderr}`);
+    assert.match(JSON.parse(jobScope.stdout).error, /one-time only/);
+    assert.equal(h.sql("SELECT status FROM requests WHERE id = ?", req.request_id)[0].status, "pending");
+    // relay deny rejects --job rather than recording it as the denial reason.
+    const badDeny = spawnSync(process.execPath, [CLI, "deny", req.request_id, "--job"], { env: h.env, cwd: h.repo, encoding: "utf8" });
+    assert.equal(badDeny.status, 2, `${badDeny.stdout} ${badDeny.stderr}`);
+    assert.match(badDeny.stderr, /relay deny does not take --job/);
+    assert.equal(h.sql("SELECT status FROM requests WHERE id = ?", req.request_id)[0].status, "pending");
+    const denied = spawnSync(process.execPath, [CLI, "deny", req.request_id, "not", "needed"], { env: h.env, cwd: h.repo, encoding: "utf8" });
+    assert.equal(denied.status, 0, `${denied.stdout} ${denied.stderr}`);
+    assert.deepEqual({ ...h.sql("SELECT status, note FROM requests WHERE id = ?", req.request_id)[0] }, { status: "denied", note: "not needed" });
   } finally { await h.close(); }
 });

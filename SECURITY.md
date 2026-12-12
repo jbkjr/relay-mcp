@@ -27,7 +27,7 @@ is published as a GitHub security advisory, with credit to you if you want it.
 ## Supported versions
 
 Only the latest release is supported. Security fixes ship in a new patch release on the latest
-minor line (1.2.x when this was written); earlier lines are not patched. Relay runs on macOS only,
+minor line (1.3.x when this was written); earlier lines are not patched. Relay runs on macOS only,
 with Node 24.15 or newer, and supports the agent CLI versions recorded in
 [stable surfaces](docs/stable-surfaces.md#supported-versions-and-qualification). Running relay with
 `allow_untested`, or a target marked `experimental`, is outside what relay has qualified.

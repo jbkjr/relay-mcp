@@ -1,3 +1,4 @@
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -5,7 +6,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { test, type TestContext } from "node:test";
-import "./helpers.ts";
 import { withDefaults } from "../dist/core/config.js";
 import { selectEnvironment } from "../dist/core/env-policy.js";
 import { withTurnSecrets } from "../dist/core/secrets.js";

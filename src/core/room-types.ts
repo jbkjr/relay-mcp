@@ -13,7 +13,7 @@ export const ROOM_LIVE_PER_HOME = 128;
 /** Bound total model work, including across re-seating. */
 export const ROOM_MAX_TURNS = 24;
 /** Two alternating sends form one exchange. */
-export const ROOM_MAX_EXCHANGES = 12;
+export const ROOM_MAX_EXCHANGES = ROOM_MAX_TURNS / ROOM_MEMBERS;
 /** Leave enough original text for a recommendation and its reasons. */
 export const ROOM_TEXT_CODE_POINTS = 4000;
 /** Bound original UTF-8 storage independently of character count. */
@@ -199,7 +199,6 @@ export type RoomMessageRow = {
   room_id: RoomId; seq: number; sender_json: string; created_at: number; text: string;
 } & ({ member_id: RoomMemberId; sender_owner_hash: string; stance: RoomStance; request_id: string; args_hash: string }
   | { member_id: null; sender_owner_hash: null; stance: null; request_id: null; args_hash: null });
-export interface RoomExposureRow { owner_hash: string; given_at: number }
 
 /** Input after the shared wrapper has resolved and stripped session_token. */
 export type RoomInput =
@@ -221,7 +220,6 @@ export interface RoomMemberSender {
 export interface RoomTerminalSender {
   member_id: null; label: "terminal"; host: "terminal"; client: null; family: "unknown";
 }
-export type RoomSender = RoomMemberSender | RoomTerminalSender;
 /** Wire timestamps throughout views/terminal results are ISO-8601 UTC strings. */
 export type RoomMessage = { seq: number; at: string; text: string } & (
   { sender: RoomMemberSender; stance: RoomStance } | { sender: RoomTerminalSender; stance: null });

@@ -56,11 +56,6 @@ const CHILD = `
 import fs from "node:fs";
 import path from "node:path";
 
-/** Runs a command without a shell: { ok, status, stdout, stderr }, never throwing. */
-function tryRun(cmd, args, opts = {}) {
-  const r = spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 64 << 20, ...opts });
-  return { ok: !r.error && r.status === 0, status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? (r.error?.message ?? "") };
-}
 const [indexJs, root] = process.argv.slice(1);
 const { confinement, prepareLaunch } = await import(indexJs);
 const wt = path.join(root, "wt"), tmp = path.join(root, "tmp"), control = path.join(root, "control"), home = path.join(root, "home"), bin = path.join(root, "bin");

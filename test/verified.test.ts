@@ -1,11 +1,11 @@
 // The verified-version lists (src/targets/verified.ts) in the one-line shape scripts/release-watch
 // rewrites, and the docs' <!-- verified:KEY --> markers, which must say what the lists say.
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { englishList, newest, VERIFIED } from "../dist/targets/verified.js";
-import "./helpers.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const KEYS = Object.keys(VERIFIED) as (keyof typeof VERIFIED)[];

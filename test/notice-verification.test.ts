@@ -1,13 +1,13 @@
+import "./helpers.ts"; // Every test must use the suite's scratch HOME (guard.test.ts).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "node:test";
-import "./helpers.ts"; // Every test must use the suite's scratch HOME (guard.test.ts).
+import { after, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { withDefaults } from "../dist/core/config.js";
-import { createRun, db, insertNode, updateNode } from "../dist/core/db.js";
+import { closeDbForTests, createRun, db, insertNode, updateNode } from "../dist/core/db.js";
 import { newInstance } from "../dist/core/caller.js";
 import { status } from "../dist/core/ops.js";
 import { markSeen, postNotice } from "../dist/core/events.js";
@@ -16,6 +16,7 @@ import { relayServer } from "../dist/mcp/server.js";
 import * as settings from "../dist/core/claude-settings.js";
 
 const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relay-notice-verification-")));
+after(() => { closeDbForTests(); fs.rmSync(home, { recursive: true, force: true }); });
 process.env.RELAY_HOME = home;
 process.env.RELAY_CONFIG = path.join(home, "config.json");
 fs.writeFileSync(process.env.RELAY_CONFIG, JSON.stringify(withDefaults({ ask_user: "never" })));

@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { TARGETS, type Target } from "../targets/index.js";
-import { configPath, expandHome, harnessHome, inside, relayHome, underTemp, worktreesHome } from "./config.js";
+import { configPath, expandHome, harnessHome, inside, insideAnyCase, relayHome, underTemp, worktreesHome } from "./config.js";
 import { git } from "./git.js";
 import { localConfigPath } from "./protected-config.js";
 
@@ -72,8 +72,8 @@ function syncedDirs(): string[] {
     let dir: string;
     try {
       if (!fs.lstatSync(cfg, { throwIfNoEntry: false })) continue;
-      if (fs.lstatSync(cfg).isSymbolicLink()) dir = path.dirname(fs.realpathSync(cfg));
-      else if (fs.lstatSync(path.dirname(cfg)).isSymbolicLink()) dir = fs.realpathSync(path.dirname(cfg));
+      if (fs.lstatSync(cfg).isSymbolicLink()) dir = path.dirname(fs.realpathSync.native(cfg));
+      else if (fs.lstatSync(path.dirname(cfg)).isSymbolicLink()) dir = fs.realpathSync.native(path.dirname(cfg));
       else continue;
     } catch {
       // A config that cannot be followed shares nothing relay can find.
@@ -83,7 +83,7 @@ function syncedDirs(): string[] {
     const top = git(dir, ["rev-parse", "--show-toplevel"]);
     if (!top.ok || !top.out) continue;
     try {
-      const tree = fs.realpathSync(top.out);
+      const tree = fs.realpathSync.native(top.out);
       if (!broad(tree)) out.add(tree);
     } catch {
       // A work tree git names but relay cannot follow: the directory itself is still refused.
@@ -93,13 +93,12 @@ function syncedDirs(): string[] {
 }
 /** The synced directory `dir` lies in, or null. */
 function inSynced(dir: string): string | null {
-  let real: string;
   try {
-    real = fs.realpathSync(dir);
+    fs.realpathSync.native(dir);
   } catch {
     return null;
   }
-  return syncedDirs().find((s) => real === s || real.startsWith(s.endsWith(path.sep) ? s : s + path.sep)) ?? null;
+  return syncedDirs().find((s) => insideAnyCase(dir, s)) ?? null;
 }
 
 /**
@@ -243,7 +242,7 @@ export function keyPathsToDeny(): string[] {
  * is given a write path, or a file outside its own worktree, until it is fixed (caller.ts,
  * approvals.ts): either would outlast the fix.
  */
-export function keyAuthority(): { dirs: (readonly [string, string])[]; problem: string | null } {
+export function keyAuthority(): { dirs: (readonly [string, string])[]; denyPaths: string[]; problem: string | null } {
   const dirs: (readonly [string, string])[] = [
     ["relay's config directory, whose local config says which API key file relay reads", path.dirname(localConfigPath())],
     ["the directory of relay's API keys", defaultKeyDir()],
@@ -260,8 +259,12 @@ export function keyAuthority(): { dirs: (readonly [string, string])[]; problem: 
     const dir = path.dirname(file);
     if (dir !== defaultKeyDir() && !broad(dir)) dirs.push([`the directory of ${t}'s API key file`, dir]);
   }
-  return { dirs, problem };
+  const denyPaths = [...new Set([defaultKeyDir(), ...moved.map(([, file]) => file).filter((file) => !inDefaultDir(file) && !broad(file))])];
+  return { dirs, denyPaths, problem };
 }
+
+/** Max size for best-effort reads of an untrusted local.json. */
+const MAX_LOCAL_CONFIG_BYTES = 64 * 1024;
 
 /** Best effort, for a local config relay cannot load: each targets.<id>.api_key_file in it that is a path, whatever else is wrong with it. */
 function namedKeyFiles(): (readonly [string, string])[] {
@@ -273,8 +276,13 @@ function namedKeyFiles(): (readonly [string, string])[] {
     return [];
   }
   try {
-    if (!fs.fstatSync(fd).isFile()) return [];
-    const raw = JSON.parse(fs.readFileSync(fd, "utf8")) as { targets?: Record<string, { api_key_file?: unknown } | null> } | null;
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_LOCAL_CONFIG_BYTES) return [];
+    const buf = Buffer.alloc(MAX_LOCAL_CONFIG_BYTES + 1);
+    let n = 0;
+    for (let got; n < buf.length && (got = fs.readSync(fd, buf, n, buf.length - n, null)) > 0;) n += got;
+    if (n > MAX_LOCAL_CONFIG_BYTES) return [];
+    const raw = JSON.parse(buf.subarray(0, n).toString("utf8")) as { targets?: Record<string, { api_key_file?: unknown } | null> } | null;
     return Object.entries(raw?.targets ?? {}).flatMap(([t, v]) => {
       const file = v?.api_key_file;
       return typeof file === "string" && keyPath.safeParse(file).success ? [[t, path.resolve(expandHome(file))] as const] : [];
@@ -384,7 +392,7 @@ export function checkKeyFile(file: string, { content }: { content: boolean }): s
 export const readApiKey = (target: Target): string => readKeyFile(apiKeyFile(target));
 
 /** Whether `file` lies in the default key directory, which relay's sandbox denies whole to confined agents (keyPathsToDeny). */
-const inDefaultDir = (file: string): boolean => path.resolve(file).startsWith(defaultKeyDir() + path.sep);
+const inDefaultDir = (file: string): boolean => insideAnyCase(file, defaultKeyDir());
 
 /**
  * For doctor: where `target`'s key file is and whether relay would read it, never what it holds.
@@ -401,7 +409,7 @@ export function keyFileStatus(target: Target, { content }: { content: boolean })
   } catch (err) {
     return { file: null, problem: (err as Error).message, denied: null };
   }
-  const denied = inDefaultDir(file) ? "directory" : "file";
+  const denied = inDefaultDir(file) ? "directory" : broad(file) ? null : "file";
   try {
     checkKeyFile(file, { content });
   } catch (err) {

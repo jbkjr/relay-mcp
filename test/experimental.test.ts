@@ -6,8 +6,8 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { incapable, resolveTarget, targetDef } from "../dist/targets/index.js";
 import { CLI, harness } from "./helpers.ts";
+import { incapable, resolveTarget, targetDef } from "../dist/targets/index.js";
 
 test("experimental targets: tool descriptions and every target parameter label the choice, even when disabled", async () => {
   for (const enabled of [false, true]) {

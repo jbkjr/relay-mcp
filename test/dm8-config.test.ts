@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { forEachTarget, harness, task } from "./helpers.ts";
 import { configProtection } from "../dist/core/protected-config.js";
 import { boundaryPaths, seatbeltProfile } from "../dist/confine/seatbelt.js";
-import { forEachTarget, harness, task } from "./helpers.ts";
 
 forEachTarget((target) => {
   for (const symlink of [false, true]) {

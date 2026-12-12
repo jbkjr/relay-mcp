@@ -1,3 +1,4 @@
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -5,7 +6,6 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { scan } from "../scripts/js-canon.mjs";
-import "./helpers.ts";
 import * as P from "../scripts/codex-qualify/codex-pin-store.mjs";
 import { acquire, liveServices, NOTIFICATION_SCRIPT, runQualifier, runRollback, validateConfig, verifyIntegrity } from "../scripts/codex-qualify/codex-qualifier.mjs";
 import { parseProcessTable, processTable, ProcessSupervisor } from "../scripts/codex-qualify/codex-qualifier-process.mjs";

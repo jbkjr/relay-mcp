@@ -1,3 +1,5 @@
+// For its side effect: the test process gets a scratch HOME (see helpers.ts).
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -9,8 +11,6 @@ import { test } from "node:test";
 import { confinement } from "../dist/confine/index.js";
 import { allowlistHost, canonicalAddress, localInterfaceAddresses, localSubnets, onLink, openProxy, proxyEnv, publicAddress, screenAddresses } from "../dist/confine/proxy.js";
 import { SANDBOX_EXEC } from "../dist/confine/seatbelt.js";
-// For its side effect: the test process gets a scratch HOME (see helpers.ts).
-import "./helpers.ts";
 import { useStoragePolicy } from "../dist/core/storage.js";
 
 test("proxy: log_max_mb rotates proxy.jsonl between complete decision records", async () => {
@@ -172,12 +172,21 @@ test("proxy: names that resolve to loopback or private addresses are refused; cl
 
 test("proxy: address and host-name checks", () => {
   for (const ip of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255",
-    "::1", "::", "fe80::1", "fc00::1", "fd12:3456::1", "ff02::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:10.0.0.1", "64:ff9b::a00:1", "2001:db8::1", "not an ip",
+    "::1", "::", "::0.0.0.1", "::0.0.0.2", "::127.0.0.1", "fe80::1", "fc00::1", "fd12:3456::1", "ff02::1",
+    "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:10.0.0.1", "0:0:0:0:0:ffff:127.0.0.1", "0:0:0:0:0:ffff:7f00:1",
+    "::ffff:0:127.0.0.1", "::ffff:0:10.0.0.1", "64:ff9b::a00:1", "2001:db8::1", "not an ip",
     // Azure's metadata endpoint, a public-range address, and its IPv4-mapped IPv6 forms (review X3).
-    "168.63.129.16", "::ffff:168.63.129.16", "::ffff:a83f:8110"]) {
+    "168.63.129.16", "::ffff:168.63.129.16", "::ffff:a83f:8110", "::ffff:0:168.63.129.16"]) {
     assert.equal(publicAddress(ip), false, ip);
   }
-  for (const ip of ["93.184.215.14", "8.8.8.8", "172.32.0.1", "2606:4700::1111", "::ffff:8.8.8.8"]) assert.equal(publicAddress(ip), true, ip);
+  for (const ip of ["93.184.215.14", "8.8.8.8", "172.32.0.1", "2606:4700::1111", "::ffff:8.8.8.8", "0:0:0:0:0:ffff:8.8.8.8", "::ffff:0:8.8.8.8", "::8.8.8.8"]) {
+    assert.equal(publicAddress(ip), true, ip);
+  }
+  assert.equal(canonicalAddress("::ffff:0:127.0.0.1"), "127.0.0.1");
+  assert.equal(canonicalAddress("0:0:0:0:0:ffff:127.0.0.1"), "127.0.0.1");
+  assert.equal(canonicalAddress("0:0:0:0:0:ffff:0808:0808"), "8.8.8.8");
+  assert.equal(canonicalAddress("::0.0.0.1"), canonicalAddress("::1"));
+  assert.equal(canonicalAddress("::127.0.0.1"), "127.0.0.1");
 
   assert.equal(allowlistHost(" API.Example.COM. "), "api.example.com");
   for (const bad of ["1.2.3.4", "::1", "[::1]", "*.googleapis.com", "a..b", "-a.com", "a b.com", "", "x".repeat(64) + ".com", "host:443"]) {

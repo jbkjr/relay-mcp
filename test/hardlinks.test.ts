@@ -3,12 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { harness, nonTempScratch, scratchOnly, task } from "./helpers.ts";
 import { ConfinementRefused, prepareLaunch, type Confinement } from "../dist/confine/index.js";
 import { hardLinksOutside } from "../dist/confine/hardlinks.js";
 import { hardLinkProblem } from "../dist/core/worktree.js";
 import { neverGrantProblem, resolveNeverPolicy } from "../dist/core/never-policy.js";
 // The test process gets a scratch HOME as soon as helpers.ts loads.
-import { harness, nonTempScratch, scratchOnly, task } from "./helpers.ts";
 
 function tree() {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relay-hardlinks-")));
@@ -63,6 +63,26 @@ test("hard links: a name under a .git directory counts as outside; other directo
     fs.mkdirSync(path.join(t.wt, "vendor", ".git"), { recursive: true });
     fs.linkSync(path.join(t.outside, "victim"), path.join(t.wt, "vendor", ".git", "hl"));
     assert.equal(hardLinksOutside([t.wt], { denied: [path.join(t.wt, ".git")], limit: 10 }).linked.length, 2);
+  } finally {
+    t.done();
+  }
+});
+
+test("hard links: pruned denied subtrees are skipped during walk while hard links into them still count as outside", () => {
+  const t = tree();
+  try {
+    const deniedDir = path.join(t.wt, "vendor", "secret");
+    fs.mkdirSync(deniedDir, { recursive: true });
+    fs.writeFileSync(path.join(t.wt, "vendor", "ok.ts"), "ok\n");
+    fs.writeFileSync(path.join(deniedDir, "private.txt"), "secret\n");
+    // Unrelated denied path beside the nested denied subtree: walk prunes both cleanly.
+    const denied = [path.join(t.wt, ".git"), deniedDir, path.join(t.outside, "unrelated")];
+    const clean = hardLinksOutside([t.wt], { denied });
+    assert.deepEqual(clean.linked, []);
+    assert.equal(clean.files, 3, "a.ts, b.ts and vendor/ok.ts are walked; vendor/secret/private.txt is pruned");
+    // A hard link between an allowed file and a file inside the denied subtree counts as an outside link.
+    fs.linkSync(path.join(t.wt, "vendor", "ok.ts"), path.join(deniedDir, "alias.ts"));
+    assert.deepEqual(hardLinksOutside([t.wt], { denied }).linked, [path.join(t.wt, "vendor", "ok.ts")]);
   } finally {
     t.done();
   }

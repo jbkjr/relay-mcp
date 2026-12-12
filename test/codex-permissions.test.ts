@@ -20,7 +20,7 @@ import { HARNESS_CONFIG } from "../dist/confine/seatbelt.js";
 import { withDefaults } from "../dist/core/config.js";
 import { requestRunsRelayCommand } from "../dist/core/relay-command.js";
 import { codexWriteRootProblem } from "../dist/targets/codex.js";
-import { targetDef } from "../dist/targets/index.js";
+import { olderVersion, targetDef } from "../dist/targets/index.js";
 import { neverKeychainIpc } from "../dist/core/never-coverage.js";
 import { resolveNeverPolicy } from "../dist/core/never-policy.js";
 import { attempt, decoyKeychain, keychainSkip, retrieved, withTeardown, wrapped, type DecoyKeychain } from "./keychain-decoy.ts";
@@ -394,7 +394,7 @@ const realCodex = {
     : !REAL.bin && !REAL.required ? REAL.why.replace("no Codex found", "no codex on PATH") : false,
 };
 /** The installed Codex, checked: present (a failure under RELAY_REQUIRE_REAL_CODEX=1 where it is not) and recent enough. */
-function installedCodex(): string {
+function installedCodexBuild() {
   assert.ok(REAL_CODEX, REAL?.why);
   const r = spawnSync(REAL_CODEX, ["--version"], { encoding: "utf8", timeout: 20000 });
   const version = /(\d+)\.(\d+)\.(\d+)/.exec(r.stdout ?? "");
@@ -402,8 +402,9 @@ function installedCodex(): string {
   const [have, need] = [version.slice(1).map(Number), MIN_CODEX.split(".").map(Number)];
   const order = have.map((n, i) => n - need[i]).find((d) => d !== 0) ?? 0;
   assert.ok(order >= 0, `${REAL_CODEX} is codex ${version[0]}; relay's profile needs ${MIN_CODEX} or later`);
-  return REAL_CODEX;
+  return { bin: REAL_CODEX, version: have };
 }
+const installedCodex = () => installedCodexBuild().bin;
 
 /** A scratch tree for one test, under the test's TMPDIR: a home for Codex and the turn's own TMPDIR, and the directories named. */
 function sandboxTree(...names: string[]) {
@@ -774,19 +775,22 @@ test("codex sandbox (installed Codex): a granted directory whose name holds a do
   } finally { t.done(); }
 });
 
-test("codex sandbox (installed Codex): a granted directory whose name holds a tab, a line feed or a carriage return stays unwritable, saying nothing, which is why relay refuses it; one holding another control character is writable, the names at its top read-only", realCodex, () => {
-  const codex = installedCodex();
+test("codex sandbox (installed Codex): control characters in directory names and relay's admission policy", realCodex, () => {
+  const { bin: codex, version } = installedCodexBuild();
+  // Compared the same fixture with 0.175.0 and 0.176.0. Codex now writes these
+  // three names too. Relay still refuses them across the supported version range.
+  const supportsWhitespace = !olderVersion(version, [0, 176, 0]);
   const t = sandboxTree("wt");
   const { wt } = t.dirs;
   try {
-    for (const [name, writable] of [["tab\tx", false], ["lf\nx", false], ["cr\rx", false], ["esc\x1bx", true], ["bel\x07x", true]] as const) {
+    for (const [name, admitted] of [["tab\tx", false], ["lf\nx", false], ["cr\rx", false], ["esc\x1bx", true], ["bel\x07x", true]] as const) {
       const dir = path.join(t.root, name);
       fs.mkdirSync(dir);
       expectInSandbox(codex, profileFor("write", false, [dir]), wt, t.env, [
-        [{ write: path.join(dir, "ok.txt") }, writable],
+        [{ write: path.join(dir, "ok.txt") }, admitted || supportsWhitespace],
         [{ write: path.join(dir, ".claude", "settings.json") }, false],
       ]);
-      assert.equal(codexWriteRootProblem(dir) === null, writable, JSON.stringify(name));
+      assert.equal(codexWriteRootProblem(dir) === null, admitted, JSON.stringify(name));
     }
   } finally { t.done(); }
 });

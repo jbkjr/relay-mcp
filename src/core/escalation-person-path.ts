@@ -32,6 +32,7 @@ function ownsAnyRun(owner: string): boolean {
   const mark = registryMark(), last = owners.get(owner);
   if (last && sameMark(last.mark, mark)) return last.owns;
   const owns = Boolean(db().prepare("SELECT 1 FROM runs WHERE root_token = ? LIMIT 1").get(owner));
+  if (owners.size >= 256) owners.clear();
   owners.set(owner, { mark, owns });
   return owns;
 }

@@ -29,7 +29,7 @@ const top = git(["rev-parse", "--show-toplevel"]);
 const own = top !== null && real(top) === root;
 const commit = own ? git(["rev-parse", "--verify", "-q", "HEAD"]) : null;
 // Untracked files count: a new file under src/ is compiled like any other.
-const status = commit ? git(["status", "--porcelain"]) : null;
+const status = commit ? git(["status", "--porcelain", "--untracked-files=all"]) : null;
 const info = { commit, dirty: status === null ? null : status !== "", built_at: new Date().toISOString() };
 
 fs.mkdirSync(path.join(root, "dist"), { recursive: true });

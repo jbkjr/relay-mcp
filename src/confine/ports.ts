@@ -153,7 +153,7 @@ export function bindHosts(interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = o
     const bare = a.address.split("%")[0];
     return a.family === "IPv6" && /^fe[89ab][0-9a-f]:/i.test(bare) ? `${bare}%${name}` : bare;
   }));
-  return [...new Set(["127.0.0.1", "::1", "::", ...own])];
+  return [...new Set(["127.0.0.1", "0.0.0.0", "::1", "::", ...own])];
 }
 
 /** The ports among these that something listens on, by a bind test in a child process (bind is asynchronous in Node). */

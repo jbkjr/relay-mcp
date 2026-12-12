@@ -4,11 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { harness, scratchOnly } from "./helpers.ts";
 import { promptModels } from "../dist/backends/acp.js";
 import { prepareLaunch } from "../dist/confine/index.js";
 import { SANDBOX_EXEC } from "../dist/confine/seatbelt.js";
 import { setBoundaryProbeForTests, type BoundaryProbe } from "../dist/confine/turn-probe.js";
-import { harness, scratchOnly } from "./helpers.ts";
 import { selectEnvironment } from "../dist/core/env-policy.js";
 
 const REAL_PROBES: BoundaryProbe = (mechanism, policy, command, args) => prepareLaunch(mechanism, policy, scratchOnly(command, "harness"), args);

@@ -67,6 +67,8 @@ for (const shared of [true, false]) test(`rooms trace: ${shared ? "Codex and sha
   const box_ = box();
   try {
     const { r, a, b, aid, bid } = await pair(shared);
+    assert.match(r.room_id, R.ROOM_ID_SHAPE);
+    for (const id of [aid, bid]) assert.match(id, R.ROOM_MEMBER_ID_SHAPE);
     assert.equal((await send(b, 0) as R.RoomRefusal).reason, R.ROOM_REFUSALS.turn);
     if (shared) {
       const first = success(await send(a, 0, "continue", "I recommend A."));
@@ -309,6 +311,7 @@ test("rooms endings: terminal invalidates agreement, agreement beats cap, cap be
     const next = success(await send(peer, 2, "agree")); assert.equal(next.state, "open"); assert.equal(next.turns, 2);
     backdate(r.room_id);
     const last = success(await send(a, 3, "agree")); assert.equal(last.ending?.reason, "agreement"); assert.equal(last.ending?.conclusion_seq, 4);
+    assert.equal(R.ROOM_MAX_EXCHANGES, 12);
     const second = await pair();
     for (let n = 1; n <= 24; n++) { backdate(second.r.room_id); const v = success(await send(n % 2 ? second.a : second.b, n - 1, n >= 23 ? "agree" : "continue")); if (n === 24) assert.equal(v.ending?.reason, "agreement"); }
     const third = await pair();
@@ -366,6 +369,7 @@ test("rooms wait: cancellation, live lease exclusion, dead lease recovery, only 
     const controller = new AbortController();
     const pending = wait(a, 0, 45, evidence({ signal: controller.signal }));
     assert.equal(api.roomMaintenanceBusy(), true);
+    assert.equal(db().prepare("SELECT COUNT(*) AS n FROM room_members WHERE id = ? AND wait_nonce IS NOT NULL").get(aid)!.n, R.ROOM_WAITS_PER_MEMBER);
     assert.equal((await wait(a, 0, 45) as R.RoomRefusalView).reason, R.ROOM_REFUSALS.duplicate_wait);
     controller.abort(); const result = success(await pending);
     assert.equal(result.wait_ended, false); assert.equal(api.roomMaintenanceBusy(), false);
@@ -540,7 +544,15 @@ test("rooms sweep: invite and absolute expiry, detached waiting expiry, retentio
     db().prepare("UPDATE room_invites SET expires_at = ? WHERE room_id = ?").run(at - 3000, second.room_id);
     db().prepare("UPDATE room_members SET pid = 2147483647, pid_start = 'dead' WHERE id = ?").run(third.aid);
     const before = JSON.stringify(db().prepare("SELECT * FROM rooms ORDER BY id").all());
-    api.roomList(); api.roomPrint(first.r.room_id);
+    const listed = api.roomList();
+    for (const [id, when] of [[first.r.room_id, at - 5000], [second.room_id, at - 3000]] as const) {
+      assert.equal(listed.find((r) => r.room_id === id)?.state, "ended");
+      const printed = success(api.roomPrint(id));
+      assert.equal(printed.state, "ended");
+      assert.equal(printed.next, null);
+      assert.equal(printed.ending?.reason, "expired");
+      assert.equal(printed.ended_at, new Date(when).toISOString());
+    }
     assert.equal(JSON.stringify(db().prepare("SELECT * FROM rooms ORDER BY id").all()), before, "list/print never sweep");
     const sweep = api.roomSweep({ at, keep_records_days: null });
     assert.deepEqual(new Set(sweep.expired), new Set([first.r.room_id, second.room_id])); assert.deepEqual(sweep.deleted, []);

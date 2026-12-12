@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { attempt, decoyKeychain, EXIT_MARKER, SECURITY, withTeardown, wrapped, type DecoyKeychain, type SecurityResult, type SecurityRunner } from "./keychain-decoy.ts";
 
 const ACCOUNT_HOME = os.userInfo().homedir;
@@ -46,7 +46,13 @@ function fakeSecurity(o: { person?: Partial<Prefs>; fail?: (c: Call) => Partial<
   };
   return { run, calls, person };
 }
-const scratch = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), "relay-decoy-unit-")), "k");
+const scratchDirs: string[] = [];
+after(() => { for (const d of scratchDirs) fs.rmSync(d, { recursive: true, force: true }); });
+const scratch = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "relay-decoy-unit-"));
+  scratchDirs.push(dir);
+  return path.join(dir, "k");
+};
 const isPrefs = (c: Call) => c.args[0] === "list-keychains" || c.args[0] === "default-keychain";
 const READS = [["list-keychains", "-d", "user"], ["default-keychain", "-d", "user"]];
 

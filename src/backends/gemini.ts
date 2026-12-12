@@ -99,7 +99,10 @@ export function geminiPolicy(spec: Pick<TurnSpec, "config" | "grant">): string {
     "[[rule]]\n" + Object.entries(fields).map(([k, v]) => `${k} = ${typeof v === "string" ? JSON.stringify(v) : String(v)}`).join("\n") + "\n";
   const rules = [
     "# Written by relay before every turn; read-only to the agent. Relay's sandbox is the boundary.\n",
-    rule({ toolName: "run_shell_command", decision: "allow", priority: 100, allowRedirection: true }),
+    // allowCommandSubstitution (0.69.0+) matches allowRedirection so shell commands using $(...) or
+    // backticks are not downgraded to ASK_USER in untrusted-folder default mode; older Gemini CLI
+    // versions (0.64.0-0.68.0) strip unknown keys via PolicyRuleSchema (non-strict Zod object).
+    rule({ toolName: "run_shell_command", decision: "allow", priority: 100, allowRedirection: true, allowCommandSubstitution: true }),
     rule({ toolName: "*", decision: "allow", priority: 90 }),
     // Relay's own tools, which Gemini discovers as discovered_tool_<name> (geminiTools), are allowed
     // by the rule above; none can be discovered under a name denied below (writeGeminiToolFiles).
@@ -248,7 +251,7 @@ export function geminiState(spec: TurnSpec): PreparedState {
   const settings = shim ? { ...GEMINI_SETTINGS, tools: { ...GEMINI_SETTINGS.tools, ...geminiToolCommands(shim) } } : GEMINI_SETTINGS;
   fs.writeFileSync(path.join(config, "settings.json"), JSON.stringify(settings, null, 2), { mode: 0o600 });
   fs.writeFileSync(geminiPolicyFile(spec), geminiPolicy(spec), { mode: 0o600 });
-  const node = nodeOnPath();
+  const node = nodeOnPath(spec.environment?.PATH ?? process.env.PATH);
   const execPaths = [...(node ? [node] : []), ...(shim ? [shim] : [])];
   return {
     stateDirs: [],
@@ -411,8 +414,8 @@ export const NO_DISCOVERED_TOOLS = "[relay] Before you start: relay's tools are 
  * session is asked for (geminiClearMark, PreparedState.afterInitialize), and only the session's own
  * setup can leave it again. Where it did not, the agent is told before its prompt and the turn says
  * so; the turn goes on without relay's tools. The mark shows that Gemini ran relay's discovery
- * command for the session, not that every call will work. On a version relay's tools were not
- * verified live on (toolDiscovery.versions), where it ran, the turn gets a short note saying so.
+ * command for the session, not that every call will work. On a version outside toolDiscovery.versions,
+ * a successful discovery adds a note that this version has not been checked.
  * `listed`: where the mark goes, or null where none was set up.
  */
 export function geminiDiscoveryCheck(listed: string | null, agentVersion: string | null): { promptPrefix?: string; notes?: string[] } | undefined {

@@ -3,12 +3,12 @@
 import { codexOwn, reportFamilies } from "../core/steering.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
+import { codexConfigFile, readCodexRegistration } from "./codex-registration.js";
 import path from "node:path";
 import { spawnFound } from "../core/executables.js";
 import { editCodexConfig, isTable, readToml, relayServer, type TomlData } from "../core/toml.js";
 import {
-  config, entriesState, errText, first, installKind, isRelayEntry, jsonText as json, judge, LAUNCHER, MARKETPLACE, NO_SERVER, note, objection, PLUGIN, planKit, readText, reinstallCommand, removable, removeFile, requireCli, say, sh, versionDir, writeFile,
+  config, entriesState, errText, first, installKind, isRelayCommand, jsonText as json, judge, LAUNCHER, MARKETPLACE, NO_SERVER, note, objection, PLUGIN, planKit, readText, reinstallCommand, removable, removeFile, requireCli, say, sh, versionDir, writeFile,
   type Found, type KitFormat, type Plan, type Run,
 } from "../install/common.js";
 import { otherFamilies, otherTargets, TARGETS, targetDef } from "../targets/index.js";
@@ -44,23 +44,7 @@ function writeAdapter({ out, version, description, skills, write }: AdapterConte
   );
 }
 
-export const codexConfigFile = () => path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "config.toml");
-
-/** Codex's default tool timeout also applies when its registration omits the field. */
-export const CODEX_DEFAULT_TOOL_TIMEOUT_S = 60;
-
-/** Read the root's registration, never the timeout of an unrelated launched child's host. */
-export function registeredCodexToolTimeoutS(): number {
-  try {
-    const parsed = readToml(fs.readFileSync(codexConfigFile(), "utf8"));
-    const entry = parsed.ok ? relayServer(parsed.data) : undefined;
-    const timeout = isTable(entry) ? entry.tool_timeout_sec : undefined;
-    if (typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0) return timeout;
-  } catch {
-    // Missing/unreadable config: end waits below Codex's default instead of guessing a long cap.
-  }
-  return CODEX_DEFAULT_TOOL_TIMEOUT_S;
-}
+export { codexConfigFile, CODEX_DEFAULT_TOOL_TIMEOUT_S, registeredCodexToolTimeoutS } from "./codex-registration.js";
 
 // Before 1.0, builds of relay wrote a Codex subagent role for each target of another family,
 // agents/relay-<target>.toml beside config.toml (the proxy role), which handed its task to relay and
@@ -170,9 +154,10 @@ export const codexBlock = () => [
 /** 3600 was relay's previous shipped default, so its upgrade is a managed change. Other
  * custom timeouts and every other customization still require the installer's usual review. */
 function judgeCodex(existing: unknown, intended: Record<string, unknown>): Found {
-  const knownDefault = isTable(existing) && existing.tool_timeout_sec === 3600;
-  const found = judge(knownDefault ? { ...existing, tool_timeout_sec: intended.tool_timeout_sec } : existing, intended);
-  return knownDefault && found.state === "identical" ? { state: "own", note: "relay's previous MCP timeout" } : found;
+  if (isTable(existing) && existing.tool_timeout_sec === 3600 && intended.tool_timeout_sec !== 3600) {
+    return judge(existing, { ...intended, tool_timeout_sec: 3600 }, { rewrite: true });
+  }
+  return judge(existing, intended);
 }
 
 function planCodex(run: Run): Plan {
@@ -227,7 +212,7 @@ function planCodex(run: Run): Plan {
           undo: `${reverse}${removing ? "" : " (takes out relay's tables only)"}`,
         });
       }
-      if (!removing && next === null) note(run, "config", { action: "kept", what: `${file} already had relay's block`, backup: null, undo: reverse });
+      if (!removing && next === null) note(run, "config", { action: "kept", file, what: `${file} already had relay's block`, backup: null, undo: reverse });
       oldRoles.apply();
       plugin.apply();
     },
@@ -242,17 +227,8 @@ export const codexHost: HostDef = {
   plan: planCodex,
   adapter: { dir: "codex", ref: skillRef, write: writeAdapter },
   registered() {
-    try {
-      const file = codexConfigFile();
-      const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
-      if (text === null) return "none";
-      const parsed = readToml(text);
-      if (!parsed.ok) throw new Error(parsed.error);
-      const entry = relayServer(parsed.data);
-      return entriesState(entry);
-    } catch {
-      return "unknown";
-    }
+    const result = readCodexRegistration();
+    return result.state === "error" ? "unknown" : entriesState(result.entry);
   },
   // The command is the CLI's own, documented under `codex login`. It reads stored credentials and
   // makes no model request. Relay prints only the method: no account, no key. Asked of relay's Codex
@@ -292,6 +268,7 @@ export const codexHost: HostDef = {
     const inspect = (transport: Record<string, unknown>, rawTimeout: unknown, extra = "") => {
       const timeout = typeof rawTimeout === "bigint" ? Number(rawTimeout) : rawTimeout;
       registration("codex mcp", "codex", transport.command, transport.args, `${timeout ? `, tool_timeout_sec=${timeout}` : ""}${extra}`);
+      if (!isRelayCommand(transport.command, transport.args)) return;
       for (const name of CODEX_MCP_ENV_VARS) if (!Array.isArray(transport.env_vars) || !transport.env_vars.includes(name)) {
         const why = name === "CODEX_HOME" ? "review withholding needs it to locate the caller's transcripts" : "T3 detection cannot work";
         warn("codex mcp", `missing env_vars entry for ${name}: ${why}. Update it: ${reinstallCommand("install", "codex")}`);
@@ -305,12 +282,9 @@ export const codexHost: HostDef = {
     // No Codex relay checked as a target (the target is disabled, or its pin is not in place):
     // relay runs no codex binary for it, so the registration is read from Codex's config.toml itself.
     if (!present.codex) {
-      const file = codexConfigFile();
-      let text: string;
-      try { text = fs.readFileSync(file, "utf8"); } catch { return; } // no Codex configuration: nothing registered to inspect
-      const parsed = readToml(text);
-      if (!parsed.ok) return warn("codex mcp", `relay could not read ${file} (${parsed.error})`);
-      const entry = relayServer(parsed.data);
+      const { file, state, entry, error } = readCodexRegistration();
+      if (state === "missing") return;
+      if (state === "error") return warn("codex mcp", `relay could not read ${file} (${error})`);
       if (entry === undefined) return line("codex mcp", `relay NOT registered in ${file} (${reinstallCommand("install", "codex")})`);
       if (!isTable(entry)) return warn("codex mcp", `a server named relay is in ${file}, but not as a table relay can read`);
       return inspect(entry, entry.tool_timeout_sec, `; read from ${file}, without running Codex`);

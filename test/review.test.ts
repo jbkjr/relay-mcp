@@ -4,10 +4,10 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { CLI, INTERACTIVE_CLAUDE, type Rule, UNAVAILABLE_REPLY, alive, authorizeRun, claudeFloor, claudeReadDeny, forEachTarget, harness, killGroup, lookSteps, looked, passed, reached, release, sleep, task, until } from "./helpers.ts";
 import { HARNESS_CONFIG } from "../dist/confine/seatbelt.js";
 import { relayPackageRoot } from "../dist/core/protected-config.js";
 import { test } from "node:test";
-import { CLI, INTERACTIVE_CLAUDE, type Rule, UNAVAILABLE_REPLY, alive, authorizeRun, claudeFloor, claudeReadDeny, forEachTarget, harness, killGroup, lookSteps, looked, passed, reached, release, sleep, task, until } from "./helpers.ts";
 
 const asker = (name: string, request: unknown): Rule => ({ match: task(name), steps: [{ request }, { reply: "request result: {{last}}" }] });
 const settingsOf = (start: { argv: string[] }) => JSON.parse(fs.readFileSync(start.argv[start.argv.indexOf("--settings") + 1], "utf8"));
@@ -223,10 +223,10 @@ test("X5: work that could not be committed is never removed, by merge or by clea
     { match: task("WRITE"), steps: [{ write: "precious.txt", content: "irreplaceable\n" }, { reply: "done" }] },
     { match: task("INTERRUPTED"), steps: [{ write: "half.txt", content: "half done\n", mark: "half" }, { sleep: 60000 }, { reply: "never" }] },
   ]);
+  const objects = path.join(h.repo, ".git", "objects");
   try {
     const g = (...a: string[]) => execFileSync("git", a, { cwd: h.repo, encoding: "utf8" });
     // Nothing new can be stored while the object directory is read-only, so relay's commit fails.
-    const objects = path.join(h.repo, ".git", "objects");
     fs.chmodSync(objects, 0o555);
     const job = await h.call("delegate", { target: "codex", task: "WRITE", mode: "write", background: false });
     assert.match(job.result.checkpoint_error, /could not (stage|commit)/);
@@ -261,6 +261,7 @@ test("X5: work that could not be committed is never removed, by merge or by clea
     assert.match(after.unmerged_branches_kept.join(" "), new RegExp(cut.branch));
     assert.equal(g("show", `${cut.branch}:half.txt`), "half done\n");
   } finally {
+    try { fs.chmodSync(objects, 0o755); } catch {}
     await h.close();
   }
 });

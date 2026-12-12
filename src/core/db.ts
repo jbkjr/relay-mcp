@@ -424,7 +424,7 @@ export function tx<T>(fn: () => T): T {
     d.exec("COMMIT");
     return out;
   } catch (err) {
-    d.exec("ROLLBACK");
+    if (d.isTransaction) try { d.exec("ROLLBACK"); } catch { /* already rolled back */ }
     throw err;
   }
 }
@@ -532,11 +532,11 @@ export function worktreeHolder(dir: string): NodeRow | "unknown" | null {
   const lexical = lexicalHolder(dir);
   if (lexical) return lexical;
   const real = canonical(dir);
-  const holder = worktreeRows().find((n) => inside(real, n.worktree!));
-  if (holder) return holder;
+  const holder = worktreeRows().find((n) => inside(real, n.worktree));
+  if (holder) return getNode(holder.id) ?? null;
   return inside(real, worktreesHome()) ? "unknown" : null;
 }
-const worktreeRows = () => db().prepare("SELECT * FROM nodes WHERE worktree IS NOT NULL ORDER BY created_at DESC").all() as unknown as NodeRow[];
+const worktreeRows = () => stmt("SELECT id, worktree FROM nodes WHERE worktree IS NOT NULL ORDER BY created_at DESC").all() as unknown as { id: string; worktree: string }[];
 /** The job whose recorded worktree holds `dir` as a path, compared as strings, never resolved. */
 function lexicalHolder(dir: string): NodeRow | undefined {
   const p = path.resolve(dir);
@@ -667,6 +667,7 @@ export function getTurn(id: number): TurnRow | undefined {
 }
 export function updateTurn(id: number, fields: Partial<TurnRow>): void {
   const keys = Object.keys(fields);
+  if (!keys.length) return;
   const sql = `UPDATE turns SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`;
   db().prepare(sql).run(...keys.map((k) => (fields as Record<string, unknown>)[k] as never), id);
 }
@@ -694,6 +695,12 @@ export function nodeTurns(nodeId: string): TurnRow[] {
 /** A node's turns, in order, with only what an item's view reports of them (views.ts): not the prompts and replies. */
 export function turnReports(nodeId: string): Pick<TurnRow, "status" | "usage_json">[] {
   return stmt("SELECT status, usage_json FROM turns WHERE node_id = ? ORDER BY id").all(nodeId) as unknown as Pick<TurnRow, "status" | "usage_json">[];
+}
+
+/** Progress ticks need the running turn's activity, never the conversation's prompts and replies. */
+type ProgressTurn = Pick<TurnRow, "status" | "usage_json" | "activity" | "activity_at">;
+export function progressTurns(nodeId: string): ProgressTurn[] {
+  return stmt("SELECT status, usage_json, activity, activity_at FROM turns WHERE node_id = ? ORDER BY id").all(nodeId) as unknown as ProgressTurn[];
 }
 
 /**
@@ -874,8 +881,8 @@ export function reap(runId: string): void {
       tx(() => {
         // Conditional on the worker it was judged by, so a worker claimed in the meantime is not
         // written off, and a reap by another process that came first leaves this one nothing to write.
-        const lost = db().prepare("UPDATE nodes SET status = 'lost', ended_at = ?, worker_pid = NULL, worker_start = NULL, error = ? WHERE id = ? AND worker_pid IS ? AND status IN ('queued', 'running')")
-          .run(now(), `worker process died.${note}`, n.id, n.worker_pid);
+        const lost = db().prepare("UPDATE nodes SET status = 'lost', ended_at = ?, worker_pid = NULL, worker_start = NULL, error = ? WHERE id = ? AND worker_pid IS ? AND worker_start IS ? AND worker_claimed_at IS ? AND status IN ('queued', 'running')")
+          .run(now(), `worker process died.${note}`, n.id, n.worker_pid, n.worker_start, n.worker_claimed_at);
         // Its turn is over too. A relay server left behind by that turn must find it so, or it would keep the turn's authority.
         if (Number(lost.changes) === 1) closeTurns(n.id, "failed", "worker process died");
       });
@@ -886,7 +893,7 @@ export function reap(runId: string): void {
   // the same, and whichever comes second writes nothing.
   const expirable = stmt("SELECT 1 FROM requests WHERE run_id = ? AND status = 'pending' AND node_id IN (SELECT id FROM nodes WHERE run_id = ? AND status NOT IN ('queued', 'running')) LIMIT 1").get(runId, runId);
   const deadSlot = () => (stmt("SELECT pid FROM slots WHERE run_id = ?").all(runId) as { pid: number }[]).some((s) => !pidAlive(s.pid));
-  const deadProc = () => (stmt("SELECT pid, start FROM relay_procs").all() as unknown as Proc[]).some((p) => !sameProcess(p.pid, p.start));
+  const deadProc = () => (stmt("SELECT pid, start FROM relay_procs").all() as unknown as Proc[]).some((p) => processGone(p.pid, p.start));
   if (!expirable && !deadSlot() && !deadProc()) return;
   tx(() => {
     // A request whose job is no longer running can never be answered usefully.
@@ -896,7 +903,7 @@ export function reap(runId: string): void {
     const slots = db().prepare("SELECT id, pid FROM slots WHERE run_id = ?").all(runId) as { id: number; pid: number }[];
     for (const s of slots) if (!pidAlive(s.pid)) db().prepare("DELETE FROM slots WHERE id = ?").run(s.id);
     for (const p of stmt("SELECT pid, start FROM relay_procs").all() as unknown as Proc[]) {
-      if (!sameProcess(p.pid, p.start)) db().prepare("DELETE FROM relay_procs WHERE pid = ? AND start = ?").run(p.pid, p.start);
+      if (processGone(p.pid, p.start)) db().prepare("DELETE FROM relay_procs WHERE pid = ? AND start = ?").run(p.pid, p.start);
     }
   });
 }

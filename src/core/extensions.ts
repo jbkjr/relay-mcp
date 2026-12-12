@@ -393,7 +393,7 @@ export function buildSkillPackage(root: string, skills: SessionExtensions["skill
  * environment: the person's original CODEX_HOME is only a consent/copy source.
  */
 export function codexSkillFiles(cwd: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  const home = env.HOME || os.homedir();
+  const home = path.resolve(env.HOME || os.homedir());
   const roots = [path.join(env.CODEX_HOME || path.join(home, ".codex"), "skills"), path.join(home, ".agents", "skills"), "/etc/codex/skills"];
   const system = path.join(roots[0], ".system");
   roots.push(system);
@@ -402,9 +402,11 @@ export function codexSkillFiles(cwd: string, env: NodeJS.ProcessEnv = process.en
     if (fs.existsSync(path.join(dir, ".git")) || dir === home || path.dirname(dir) === dir) break;
   }
   const out = new Set<string>();
-  // 0.163.0 installs these bundled skills on its first start, including under a fresh HOME.
-  // Disable their future paths too; an upstream addition still refuses at skills/list.
-  for (const name of ["imagegen", "openai-docs", "review-agent", "skill-creator", "skill-installer"]) {
+  // 0.163.0+ installs bundled system skills on its first start, including under a fresh HOME
+  // (codex-rs/skills/src/assets/samples/; 0.171.0+ added create-statusline and conditional
+  // match-settings-to-the-task). Disable their future paths too; any upstream addition still
+  // refuses at skills/list.
+  for (const name of ["create-statusline", "imagegen", "match-settings-to-the-task", "openai-docs", "review-agent", "skill-creator", "skill-installer"]) {
     out.add(path.join(system, name, "SKILL.md"));
     out.add(path.join(canonical(system), name, "SKILL.md"));
   }
@@ -443,7 +445,7 @@ export function codexSkillFiles(cwd: string, env: NodeJS.ProcessEnv = process.en
  * settings these names receive skillOverrides "off" too; every turn's init report is checked.
  */
 export function claudeSkillNames(cwd: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  const home = env.HOME || os.homedir();
+  const home = path.resolve(env.HOME || os.homedir());
   const roots = skillRoots("claude", env);
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
     roots.push(path.join(dir, ".claude", "skills"));
@@ -585,11 +587,10 @@ const PERSON_KINDS = new Set(["extensions", "mcp", "env", "local_network", "raw_
  */
 export function personOnly(r: { kind: string; node_id: string; detail_json?: string | null }): boolean {
   if (r.kind === "escalation") {
-    // Read the authoritative row when a notification passes only its kind/node projection.
+    // Fail closed if detail_json is absent or unreadable for an escalation request.
     const raw = r.detail_json;
-    if (raw) {
-      try { if (JSON.parse(raw).escalation?.required_decider === "person") return true; } catch { return true; }
-    }
+    if (!raw) return true;
+    try { if (JSON.parse(raw).escalation?.required_decider === "person") return true; } catch { return true; }
   }
   return PERSON_KINDS.has(r.kind) || holdsServers(getNode(r.node_id));
 }
@@ -604,7 +605,7 @@ export function personOnly(r: { kind: string; node_id: string; detail_json?: str
 export const PERSON_ROUTES = "in relay's question in the root session, where its host shows it to them, or in the host's permission prompt through confirm";
 
 /** Why `relay approve` does not allow this request, or null: only the person may allow it, and a command could be any agent's. */
-export function commandRefusal(r: { id: string; kind: string; node_id: string }): string | null {
+export function commandRefusal(r: { id: string; kind: string; node_id: string; detail_json?: string | null }): string | null {
   if (!personOnly(r)) return null;
   return `only the user can allow ${r.id}, and relay takes that only ${PERSON_ROUTES}, never from a command, which any agent with a shell could run. ` +
     `relay deny ${r.id} denies it.`;

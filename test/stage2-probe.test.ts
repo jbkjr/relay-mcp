@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { CanaryStep, ListenPortAttempt, ListenPortOutcome } from "../dist/confine/canary.js";
+import { REAL_HOME, scratchOnly, until } from "./helpers.ts";
 import { ConfinementRefused, prepareLaunch, type Confinement, type ConfinementPolicy, type ProbeReport } from "../dist/confine/index.js";
 import { decoyNetwork, localDestinations as allLocalDestinations, planStage2Network, stage2Port0RetryBudget, stage2ProbeExpectations, type ProbePlanner } from "../dist/confine/probe-stage2.js";
 import { STATIC_DENIED_TCP, STATIC_DENIED_UDP } from "../dist/confine/ports.js";
@@ -16,7 +17,6 @@ import { canonical, dirIdentity, seatbelt, SANDBOX_EXEC } from "../dist/confine/
 import { stage2NetworkRules, type Stage2Network } from "../dist/confine/seatbelt-stage2.js";
 import { neverPathIdentity, resolveNeverPolicy } from "../dist/core/never-policy.js";
 // Also for its side effect: the test process gets a scratch HOME (see helpers.ts).
-import { REAL_HOME, scratchOnly, until } from "./helpers.ts";
 import { TEST_HOME_PARENT } from "./process-home.ts";
 
 // macOS rotates AirDrop's link-local address (awdl0, llw0) by itself, so a probe may not see the one listed here, and the reverse.

@@ -17,7 +17,11 @@ import { ROOM_INVITE_IN_TEXT, ROOM_INVITE_REDACTION } from "./room-types.js";
 
 // Each turn keeps its generated credentials until its results and errors have been persisted,
 // including after the proxy and broker close. Concurrent turns never share these values.
-const turnSecrets = new AsyncLocalStorage<Map<string, string>>();
+interface TurnSecretScope {
+  values: Map<string, string>;
+  pattern: RegExp | null;
+}
+const turnSecrets = new AsyncLocalStorage<TurnSecretScope>();
 
 // A worker learns these from its owning root over a peer-bound broker claim, never through
 // process.env. They exist only to cut records; no launch/bridge environment consumes this set.
@@ -33,14 +37,23 @@ function cutRootSecrets(text: string): string {
 }
 
 export function withTurnSecrets<T>(run: () => T, o: { reuse?: boolean } = {}): T {
-  return o.reuse && turnSecrets.getStore() ? run() : turnSecrets.run(new Map(), run);
+  return o.reuse && turnSecrets.getStore() ? run() : turnSecrets.run({ values: new Map(), pattern: null }, run);
 }
 
 /** Register before handing a generated credential to the harness. Never persist its value. */
 export function registerTurnSecret(value: string, kind: "proxy token" | "bridge secret" | "environment value" | "executor token" | "broker token"): void {
   const scope = turnSecrets.getStore();
   if (!scope) throw new Error("a generated credential needs a turn redaction scope");
-  for (const form of formsOf(value)) if (form) scope.set(form, `[redacted: ${kind}]`);
+  let changed = false;
+  for (const form of formsOf(value)) {
+    if (form) {
+      scope.values.set(form, `[redacted: ${kind}]`);
+      changed = true;
+    }
+  }
+  if (changed) {
+    scope.pattern = new RegExp([...scope.values.keys()].sort((a, b) => b.length - a.length).map(escape).join("|"), "g");
+  }
 }
 
 /**
@@ -55,10 +68,9 @@ export function registerReleasedEnvironment(env: NodeJS.ProcessEnv, names: reado
   for (const name of names) if (env[name] !== undefined && secretLike(env[name]!)) registerTurnSecret(env[name]!, "environment value");
 }
 
-function cutTurnSecrets(text: string, scope: Map<string, string> | undefined): string {
-  if (!scope?.size || !text) return text;
-  const literal = new RegExp([...scope.keys()].sort((a, b) => b.length - a.length).map(escape).join("|"), "g");
-  return text.replace(literal, (value) => scope.get(value)!);
+function cutTurnSecrets(text: string, scope: TurnSecretScope | undefined): string {
+  if (!scope?.pattern || !text) return text;
+  return text.replace(scope.pattern, (value) => scope.values.get(value)!);
 }
 
 // Every pattern below costs at most a bounded amount of work from each place it can start, so
@@ -282,7 +294,7 @@ function formsOf(v: string): string[] {
 
 /** Every by-value form the ordinary redactor cuts, captured after turn credentials register. */
 export function streamSecretValues(extra: readonly string[] = [], ...envs: (NodeJS.ProcessEnv | undefined)[]): string[] {
-  const values = new Set([...rootSecretForms, ...(turnSecrets.getStore()?.keys() ?? [])]);
+  const values = new Set([...rootSecretForms, ...(turnSecrets.getStore()?.values.keys() ?? [])]);
   for (const v of [...extra, ...[process.env, ...envs].flatMap(secretValues)]) {
     for (const form of formsOf(v)) if (form) values.add(form);
   }

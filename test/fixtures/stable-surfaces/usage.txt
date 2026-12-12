@@ -44,7 +44,7 @@ relay — delegation, consultation, discussion and review across families of cod
                                       changes nothing without --write
   relay uninstall <claude|codex|claude-desktop> [--write] [--force] [--remove-link]
                                       take relay's own entries out of a host again
-  relay doctor                        check this machine against what relay needs
+  relay doctor [--require-build <sha>] check this machine and optionally require a clean build of HEAD
   relay qualify-codex [--version X.Y.Z] [--force]
                                       qualify a Codex release and make it the pin relay runs
                                       (relay refuses Codex without one), from your desktop

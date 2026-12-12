@@ -42,7 +42,7 @@ export async function runWorker(nodeId: string): Promise<void> {
     // settled, the worker's claim let go) and the worker ends by itself when nothing is left to do,
     // its writes included. The timer is only a ceiling, for whatever might still hold the process
     // open, and does not itself keep it open.
-    void cancelActiveTurns().then(() => setTimeout(() => process.exit(0), 300).unref());
+    void cancelActiveTurns().catch(() => {}).finally(() => setTimeout(() => process.exit(0), 300).unref());
   };
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
@@ -65,7 +65,7 @@ export async function runWorker(nodeId: string): Promise<void> {
     // Together, as a turn's end is recorded with its session's (outcome.ts finishTurn).
     tx(() => {
       closeTurns(nodeId, "failed", error);
-      finishNode(nodeId, "failed", { error, worker_pid: null });
+      finishNode(nodeId, "failed", { error, worker_pid: null, worker_start: null });
     });
   }
   // With its session's turns done (not before, which would hold them up), at most once a day: the

@@ -35,6 +35,14 @@ export function relayAt(root) {
   return { root: r, cli, launcher: path.join(r, "bin", "relay"), commit };
 }
 
+/** Include the launcher the bench times alongside relay's build identity. Saved-run operations
+ * need no local build, so load the identity code only for a new run. */
+export async function benchmarkDigest(relay) {
+  const { buildIdentity } = await import("../../dist/core/build-identity.js");
+  const build = buildIdentity(relay.root);
+  return crypto.createHash("sha256").update(JSON.stringify(build)).update("\0").update(fs.readFileSync(relay.launcher)).digest("hex");
+}
+
 /** The bench's own temporary root: TMPDIR, which must be short (a Unix socket's path may not exceed 103 bytes). */
 export function benchTmp() {
   const t = process.env.TMPDIR;

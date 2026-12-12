@@ -226,10 +226,11 @@ export function targetLaunchProblem(what: string, bin: string, searchPath: strin
   if (!writePaths.length) return null;
   const named = findExecutable(bin, searchPath);
   const parts = named ? executableParts(what, named) : [];
+  const pathDirs = relayPathDirs(searchPath);
   for (const p of writePaths) {
     const part = parts.find((x) => overlapsPart(p, x.path));
     if (part) return `relay will not start ${what} for this turn: it is ${named}, and its ${part.path === named ? "name" : part.what === what ? "file" : "installation"} (${part.path}) overlaps the job's write path ${p}, which a job could change. Grant a directory outside it.`;
-    const dir = relayPathDirs(searchPath).find((d) => insideAnyCase(p, d) || insideAnyCase(d, p));
+    const dir = pathDirs.find((d) => insideAnyCase(p, d) || insideAnyCase(d, p));
     if (dir) return `relay will not start ${what} for this turn: the job's write path ${p} overlaps ${dir}, a directory on the PATH the turn would start it from, where a job could put a program found first. Grant a directory outside it.`;
   }
   return null;

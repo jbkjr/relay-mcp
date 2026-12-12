@@ -36,7 +36,7 @@ import { stage2Enabled } from "../core/stage2-switch.js";
 import { roomText } from "../core/shown.js";
 import { redact } from "../core/secrets.js";
 import * as rooms from "../core/rooms.js";
-import { ROOM_INVITE_IN_TEXT, ROOM_INVITE_INPUT_UNITS, ROOM_INVITE_REDACTION, ROOM_PURPOSE_INPUT_UNITS, ROOM_REFUSALS, ROOM_LONG_WAIT_S, ROOM_RESULT_BYTES, type RoomCallEvidence, type RoomInput, type RoomJoinPrompt, type RoomOpenPrompt, type RoomToolInput } from "../core/room-types.js";
+import { ROOM_INVITE_IN_TEXT, ROOM_INVITE_INPUT_UNITS, ROOM_INVITE_REDACTION, ROOM_PURPOSE_INPUT_UNITS, ROOM_REFUSALS, ROOM_LONG_WAIT_S, ROOM_RESULT_BYTES, type RoomCallEvidence, type RoomInput, type RoomJoinPrompt, type RoomOpenPrompt, type RoomResult, type RoomToolInput } from "../core/room-types.js";
 import { roomJoinPromptText, roomOpenPromptText } from "../core/room-terminal.js";
 import { clearInvites, pasteboard } from "../core/room-clipboard.js";
 
@@ -563,11 +563,11 @@ export function relayServer(inst: Instance, opts: { hostProblem?: string; deskto
   let closed = false;
   let protocol = "legacy";
   // What the host profile is built from that comes in after the server starts: the start evidence,
-  // and for a Codex client the registration that sets its waits (hosts/codex.ts, loaded only for
+  // and for a Codex client the registration that sets its waits (hosts/codex-registration.ts, loaded only for
   // one). Until each is in, every message but initialize waits for it (below), in the order it came:
   // only those can build the profile.
   let evidence: StartEvidence | null = null;
-  let codexHost: typeof import("../hosts/codex.js") | undefined;
+  let codexRegistration: typeof import("../hosts/codex-registration.js") | undefined;
   let pending = 0;
   let held: Promise<void> = Promise.resolve();
   let heldCount = 0;
@@ -622,9 +622,9 @@ export function relayServer(inst: Instance, opts: { hostProblem?: string; deskto
         if ("method" in message && message.method === "tools/call" && "id" in message) callStarted.set(message.id, Date.now());
         if ("method" in message && message.method === "notifications/cancelled" && message.params?.requestId !== undefined) callStarted.delete(message.params.requestId as string | number);
         const initialize = "method" in message && message.method === "initialize";
-        if (initialize && !codexHost && inst.ctx.kind === "root" && /^codex-mcp-client$/i.test(String((message.params?.clientInfo as { name?: unknown } | undefined)?.name ?? ""))) {
+        if (initialize && !codexRegistration && inst.ctx.kind === "root" && /^codex-mcp-client$/i.test(String((message.params?.clientInfo as { name?: unknown } | undefined)?.name ?? ""))) {
           // A module the server cannot do without for this host: one that does not load ends it, as at its start.
-          holdFor(import("../hosts/codex.js").then((m) => { codexHost = m; }, (err) => {
+          holdFor(import("../hosts/codex-registration.js").then((m) => { codexRegistration = m; }, (err) => {
             console.error(err instanceof Error ? err.stack : err);
             process.exit(1);
           }));
@@ -714,7 +714,7 @@ export function relayServer(inst: Instance, opts: { hostProblem?: string; deskto
     const profile = hostProfile(process.env, client, Boolean(caps?.elicitation), started, settingsAnswer, { desktopEntry: opts.desktop, codexDesktop: codexDesktop || Boolean(caps?.extensions && Object.hasOwn(caps.extensions, "io.modelcontextprotocol/ui")) });
     const host: HostView = { recognised: profile.recognised, longWaits: profile.longWaits, waitCapS: profile.waitCapS };
     if (/^codex-mcp-client$/i.test(client?.name ?? "")) {
-      host.waitCapS = Math.min(host.waitCapS ?? Infinity, hostWaitCapS(codexHost!.registeredCodexToolTimeoutS()));
+      host.waitCapS = Math.min(host.waitCapS ?? Infinity, hostWaitCapS(codexRegistration!.registeredCodexToolTimeoutS()));
     }
     // Tests set the tool-call wait cap (ms) small, to exercise the shared per-call deadline without
     // waiting the real desktop cap. The production default is the host profile's.
@@ -962,7 +962,7 @@ export function relayServer(inst: Instance, opts: { hostProblem?: string; deskto
       }
       // The flat schema and action field checks above establish the discriminated protocol input.
       const valid = input as RoomInput;
-      const result = await (valid.action === "open" ? rooms.roomOpen(scope, valid, call, roomOpenPrompt(scope, identity))
+      const result: RoomResult = await (valid.action === "open" ? rooms.roomOpen(scope, valid, call, roomOpenPrompt(scope, identity))
         : valid.action === "join" ? rooms.roomJoin(scope, valid, call, roomJoinPrompt(scope, identity))
         : valid.action === "send" ? rooms.roomSend(scope, valid, call)
         : valid.action === "wait" ? rooms.roomWait(scope, valid, call)
@@ -1125,7 +1125,7 @@ export function relayServer(inst: Instance, opts: { hostProblem?: string; deskto
   });
 
   registerTool("result", {
-    description: steer("The parsed final report of a finished job (summary, files changed, branch, tests run, open issues), its branch and diff summary, and the path to the raw final message. " + steering.noticeRule),
+    description: steer("Pass the item id as job_id. For a finished job, get its report, branch, diff summary and raw final message path. For a discussion or review, pass its discussion_id or review_id as job_id to get the outcome. " + steering.noticeRule),
     inputSchema: { job_id: z.string() },
     annotations: { readOnlyHint: true },
   }, (a, extra) => guard(extra, () => ops.result(scoped(extra), a)));
@@ -1184,7 +1184,7 @@ export function relayServer(inst: Instance, opts: { hostProblem?: string; deskto
     description: steer(
       `Hold a discussion with an agent of another family (${who}), with you as one side. Start it with topic and your opening message; you get the other's reply and a discussion_id. ` +
       "Answer with discussion_id and message, and so on. End every message with CONTINUE, AGREE: <the conclusion>, or CRUX: <what you cannot agree on>, on its own line as the message's last line (one inside a line is read only where unambiguous, and the result says so); the other does the same. " +
-      "It ends agreed when you both write AGREE in a row, and without agreement when you write CRUX (the other answers once), or at max_turns if you set one; there is no limit otherwise. Relay passes messages verbatim and keeps the transcript. " +
+      "It ends agreed when you both write AGREE in a row, and without agreement when you write CRUX (the other answers once if a turn remains), or at max_turns if set; there is no limit otherwise. Relay passes messages verbatim and keeps the transcript. " +
       "with names an existing job or thread to hold it with, so that it keeps what it knows. The other agent is read-only for the discussion. " + steering.discussionFamiliesText),
     inputSchema: {
       message: z.string().describe("Your message to the other agent, passed on verbatim."),
@@ -1208,7 +1208,7 @@ export function relayServer(inst: Instance, opts: { hostProblem?: string; deskto
       `An independent review from an agent of another family (${who}), set against your own. ${steering.reviewRelationText} Step 1: call with target (code to review: a path, a diff range, a branch) or plan (a plan for work not yet done), and optional focus; ` +
       "relay starts the other reviewer and returns a review_id at once. Do not put your opinion of the work in any field. Step 2: write your own review, yourself or with your own subagents, " +
       "and hand it in with review_id and own_review. Relay waits for the reviewer to settle before accepting and saving yours; if the wait ends first, call status with wait_s until it settles, then resend review_id and own_review. It keeps the other review and its log and transcript paths out of its replies until yours is saved (or skip_own). Do not open the reviewer's files before. Relay defers its review files and redacts own_review arguments in identified relay review tool calls from logs and structured reply echoes. Host transcripts, drafts and free-form echoes can still expose your review: withholding is a safeguard for normal use, not a guarantee of independence. You then get theirs and the opening of a discussion " +
-      "to reconcile the two lists (continue it with discuss). When that ends, result on the review_id gives the consensus list (each item agreed, dropped or unresolved) and the verdict; a pass over coverage not declared complete stands as unknown. A refused review settles without reconciliation; your own_review can still be saved once and stands alone."),
+      "to reconcile the two lists (continue it with discuss). When that ends, result({ job_id: review_id }) gives the consensus list (each item agreed, dropped or unresolved) and the verdict; a pass over coverage not declared complete stands as unknown. A refused review settles without reconciliation; your own_review can still be saved once and stands alone."),
     inputSchema: {
       target: z.string().optional().describe("Code to review. Give this or plan to start a review."),
       plan: z.string().optional().describe("A plan to review instead of code: the path of its file (one line naming an existing file), or its full text."),

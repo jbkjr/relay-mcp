@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { writeWorktreeContext } from "../dist/core/context.js";
 import { harness, scratchOnly, task } from "./helpers.ts";
+import { writeWorktreeContext } from "../dist/core/context.js";
 
 // Relay writes a job's identity file into the job's worktree outside any sandbox, and the job's
 // agent can write that worktree. Nothing the agent leaves there may steer relay's write elsewhere,

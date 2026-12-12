@@ -4,8 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { confinement, type ConfinedLaunch, type Confinement, type ConfinementPolicy, type ProbeReport } from "../confine/index.js";
-import { deniedTcpPorts, INTERFACE_POLL_MS, interfaceAddresses, leaseTurnPorts, listeningSnapshot, STATIC_DENIED_UDP, watchInterfaces, type InterfaceWatch, type LeaseOptions, type PortLease } from "../confine/ports.js";
-import { sandboxCheckUnavailable, sandboxReports } from "../confine/sbcheck.js";
+import { deniedTcpPorts, INTERFACE_POLL_MS, interfaceAddresses, leaseTurnPorts, listeningSnapshot, STATIC_DENIED_UDP, watchInterfaces, type InterfaceWatch, type LeaseOptions, type ListeningSnapshot, type PortLease } from "../confine/ports.js";
+import { sandboxCheckUnavailable } from "../confine/sbcheck.js";
 import type { Stage2Network } from "../confine/seatbelt-stage2.js";
 import { boundaryProbe, NO_PROBE } from "../confine/turn-probe.js";
 import { turnPolicy } from "../confine/turn.js";
@@ -100,7 +100,7 @@ interface Stage2Deps {
   plan: typeof stage2Plan;
   lease: (proxy?: boolean) => PortLease;
   /** The TCP ports this turn denies: the static list, then the listening snapshot (decision D4). */
-  deniedTcp: (own: PortLease) => number[];
+  deniedTcp: (own: PortLease, snapshot?: ListeningSnapshot) => number[];
   snapshot: typeof listeningSnapshot;
   interfaces: typeof interfaceAddresses;
   watchInterfaces: (baseline: string[]) => InterfaceWatch;
@@ -117,7 +117,7 @@ interface Stage2Deps {
 }
 
 const REAL: Stage2Deps = {
-  admission: stage2Admission, plan: stage2Plan, lease: (proxy) => leaseTurnPorts({ proxy }), deniedTcp: (own) => deniedTcpPorts(listeningSnapshot(), own), snapshot: listeningSnapshot,
+  admission: stage2Admission, plan: stage2Plan, lease: (proxy) => leaseTurnPorts({ proxy }), deniedTcp: (own, snapshot) => deniedTcpPorts(snapshot ?? listeningSnapshot(), own), snapshot: listeningSnapshot,
   interfaces: interfaceAddresses, watchInterfaces: (baseline) => watchInterfaces(baseline),
   // Loaded with the first turn that opens one (it brings the MCP server and SDK), not with every worker.
   openBroker: async (...a) => (await import("../confine/broker-http.js")).openHttpBroker(...a), sweepProblem: sandboxCheckUnavailable, confinement, probe: boundaryProbe,
@@ -361,12 +361,16 @@ export async function launchExecutor(o: { spec: TurnSpec; bin: string; launch: C
     const left = refused ? [pid, ...(watch?.procs().map(p => p.pid) ?? [])] : watch ? await stopProcs(watch.procs()) : [];
     child.stdout?.destroy();
     child.stderr?.destroy();
+    if (refused || left.length || groupAlive(pid)) child.unref();
     // Kept only if something would not stop, with what that is, for a later sweep to try again once
     // this process is gone (and for liveExecutorRecords meanwhile).
     if (record) {
       try {
         if (!left.length && !groupAlive(pid)) forgetExecutor(record);
-        else taintExecutor(record, `processes of a failed executor launch would not stop: ${[...left, ...(groupAlive(pid) ? [pid] : [])].join(", ")}`, watch ? watch.procs().filter((p) => left.includes(p.pid)) : []);
+        else {
+          const allLeft = [...new Set([...left, ...(groupAlive(pid) ? [pid] : [])])];
+          taintExecutor(record, `processes of a failed executor launch would not stop: ${allLeft.join(", ")}`, watch ? watch.procs().filter((p) => left.includes(p.pid)) : []);
+        }
       } catch {
         // A record left as it is still names the executor by start time; a sweep finds it.
       }
@@ -395,7 +399,9 @@ export function sweepTurnSurvivors(tmpDir: string): Proc[] | string {
  */
 export async function stopExecutor(ex: Executor, o: { tmpDir: string; graceMs: number; quarantine?: string; appDescendants?: Proc[]; refused?: string }): Promise<{ survivors: number[]; unseenMs?: number; swept?: number[]; sweep?: string; tainted?: string }> {
   const r = running.get(ex);
-  if (r && o.appDescendants?.length) noteDescendants(r.record, o.appDescendants);
+  if (r && o.appDescendants?.length) {
+    try { noteDescendants(r.record, o.appDescendants); } catch { /* teardown must still run */ }
+  }
   if (r) clearInterval(r.persist);
   const quarantine = r ? executorQuarantine(r.record, o.quarantine) : o.quarantine;
   const refused = (why: string) => {
@@ -405,7 +411,9 @@ export async function stopExecutor(ex: Executor, o: { tmpDir: string; graceMs: n
     r?.child.unref();
     const watched = r?.watch.procs() ?? [];
     const tainted = quarantine ?? why;
-    if (r) taintExecutor(r.record, tainted, [...watched, ...(o.appDescendants ?? [])]);
+    if (r) {
+      try { taintExecutor(r.record, tainted, [...watched, ...(o.appDescendants ?? [])]); } catch { /* record stays on disk */ }
+    }
     return { survivors: [ex.pid, ...watched.map(p => p.pid)], tainted };
   };
   // An app-group refusal forbids cleanup derived from that target, including executor signals
@@ -456,14 +464,15 @@ export async function stopExecutor(ex: Executor, o: { tmpDir: string; graceMs: n
  * reason the turn cannot run. `prepared` is codex.ts's preparation (the agent's scrubbed env and the
  * person's MCP servers).
  */
-export async function openStage2(spec: TurnSpec, prepared: { env: NodeJS.ProcessEnv; servers: string[] }, tmpDir: string): Promise<Stage2Launch> {
+export async function openStage2(spec: TurnSpec, prepared: { env: NodeJS.ProcessEnv; servers: string[]; allServers?: string[] }, tmpDir: string): Promise<Stage2Launch> {
   const d = deps();
   if (spec.overlay) assertOverlayLaunch(spec.overlay, spec.turnId);
   // Freeze what admission checks. Only relay's no-local setting, broker secret and proxy bypass
   // are added for the app server; the executor gets the checked environment without those additions.
   // Admission reads the person's environment, where any executor variable is refused.
   const checked: Readonly<NodeJS.ProcessEnv> = Object.freeze({ ...prepared.env });
-  const refusal = d.admission(spec, checked as NodeJS.ProcessEnv);
+  const admissionProbes = prepared.allServers ? { mcpServers: () => prepared.allServers! } : undefined;
+  const refusal = d.admission(spec, checked as NodeJS.ProcessEnv, admissionProbes);
   if (refusal) throw new Error(refusal);
   // Teardown must be able to ask the kernel which processes are this turn's (the survivor sweep,
   // §2.2 step 15): without a working sandbox_check helper it could not show that nothing is left.
@@ -522,12 +531,13 @@ export async function openStage2(spec: TurnSpec, prepared: { env: NodeJS.Process
   })();
   try {
     // Snapshot after the lease, before opening any listener of this turn (§4.3).
-    const deniedTcp = d.deniedTcp(ports);
+    // When localhost overlay checks also need the snapshot, take it once and pass it into deniedTcp.
     const exact = spec.overlay?.request.capabilities.filter(c => c.kind === "localhost") ?? [];
+    const snapshot = exact.length ? d.snapshot() : undefined;
+    const deniedTcp = d.deniedTcp(ports, snapshot);
     if (exact.length) {
-      const snapshot = d.snapshot();
-      if (exact.some(c => snapshot.controlPlanes.includes(c.port))) throw new Error("never relay.authority: control listeners cannot be localhost exceptions");
-      if (exact.some(c => c.operation === "listen" && snapshot.ports.includes(c.port))) throw new Error("capability_unavailable: requested listen port is occupied");
+      if (exact.some(c => snapshot!.controlPlanes.includes(c.port))) throw new Error("never relay.authority: control listeners cannot be localhost exceptions");
+      if (exact.some(c => c.operation === "listen" && snapshot!.ports.includes(c.port))) throw new Error("capability_unavailable: requested listen port is occupied");
     }
     if (spec.relay) {
       if (spec.relay.turnId === undefined) throw new Error("relay has no turn to serve this agent's relay tools for");

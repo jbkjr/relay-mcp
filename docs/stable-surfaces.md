@@ -12,7 +12,7 @@ The authoritative declarations are [src/mcp/server.ts](../src/mcp/server.ts). Th
 parameter names, JSON types, enums, nested schemas and required lists are checked into
 [tools.json](../test/fixtures/stable-surfaces/tools.json). The registered names are:
 
-`adopt`, `approve`, `ask`, `brief`, `cancel`, `confirm`, `delegate`, `discuss`, `merge`,
+`adopt`, `approve`, `ask`, `brief`, `cancel`, `confirm`, `delegate`, `discuss`, `escalate`, `merge`,
 `permission_prompt`, `result`, `resume`, `review`, `room`, `status`.
 
 The schema fixture is part of this document: optional parameters remain optional and
@@ -69,7 +69,7 @@ Root `approve` (including `user_confirmed`), child tools and `relay approve` can
 allow it. A missing qualified person path, or escalation off, refuses before launch. A denial
 refuses the turn. `ask`, `discuss` and `review` do not take it. Jobs' `grant` views show it when set.
 
-Optional `grant.raw_network: boolean` (stage 2, unreleased) is an additive field on the same calls
+Optional `grant.raw_network: boolean` (stage 2) is an additive field on the same calls
 (`delegate`, `resume`). It is for Codex write jobs only, needs `network: true` in the same grant and
 `codex_backend: "app-server"`, cannot be combined with `local_network`, and is refused unless
 `targets.codex.stage2` is on. It asks for Codex's commands to run in relay's own Seatbelt with raw
@@ -246,7 +246,7 @@ the item's outcome. Before 0.163.0 the key has no effect: enrolled accounts rece
 Daybreak automatically. Doctor reports the setting, cache eligibility and CLI version.
 This is an additive config snapshot change, with no tool parameter or registry change.
 
-`targets.codex.stage2` (stage 2, unreleased) is an optional boolean accepted only for Codex.
+`targets.codex.stage2` (stage 2) is an optional boolean accepted only for Codex.
 Unset or `false` keeps stage 2 off, and `grant.raw_network` is refused. `true` lets a root
 session give a Codex write job `grant.raw_network`. Tools and grants cannot set it. An additive
 config snapshot change, with the additive tool parameter above and no registry change.
@@ -432,7 +432,7 @@ configuration; invisible overrides and runtime changes can differ.
 [src/cli.ts](../src/cli.ts) and [usage.txt](../test/fixtures/stable-surfaces/usage.txt)
 pin `mcp`, `bridge`, `tree`, `chat`, `room`, `approvals`, `adopt`, `approve`, `deny`, `cancel`,
 `clean`, `install`, `uninstall`, `doctor`, `qualify-codex`, `--version` and their documented flags
-(`clean --forget <run_id> [--write]` new in 1.0; `qualify-codex [--version X.Y.Z] [--force]` new in 1.2.1).
+(`clean --forget <run_id> [--write]` new in 1.0; `qualify-codex [--version X.Y.Z] [--force] [--shipped]` new in 1.2.1).
 `worker` is an internal process entry point, not a supported script interface. So is
 `gemini-tools <dir> --list|<tool>` (new in 1.0), the helper behind a confined Gemini agent's own
 tool discovery, which runs it through its own entry point ([gemini.md](gemini.md) §3.8): its
@@ -462,7 +462,7 @@ in agent or bridge environments, and never return it in tool results. Worker dia
 writes are withheld until startup redaction is available, including housekeeping paths
 before any turn. The broker protocol and this in-memory set are internal surfaces.
 The `mcp --host <target>` and `--desktop` flags written into installed registrations
-remain recognised, even though the concise help omits them. A registration without
+remain recognised (concise help shows `--host <target>` and omits `--desktop`). A registration without
 `--host` keeps the legacy client-name inference; an invalid explicit host is refused.
 Injected child context files and worker arguments remain internal.
 
@@ -515,7 +515,7 @@ recorded tested floors ([target definitions](../src/targets/index.ts)); the spee
 was checked at those versions. Later versions are admitted, not a claim of a new qualification;
 Codex CLI 0.164.0 was also checked (2026-10-23, at standard speed), and doctor names it; the floor
 stays 0.163.0. Codex CLI releases on which relay's Codex route has been checked since (its source
-and live, by hand or by the maintainer's release watcher): <!-- verified:codexCli -->0.163.0, 0.164.0, 0.167.0, 0.167.1, 0.167.2 and 0.170.0<!-- /verified -->.
+and live, by hand or by the maintainer's release watcher): <!-- verified:codexCli -->0.163.0, 0.164.0, 0.167.0, 0.167.1, 0.167.2, 0.170.0 and 0.176.0<!-- /verified -->.
 `allow_untested` permits older/unreadable CLI versions and non-macOS platforms, explicitly
 unverified. Doctor reports the recorded macOS releases **27.0, 27.0.1, 27.2 and 27.2.1**, sourced from
 the [Copilot run](qualification/copilot-1.0.98.md) and

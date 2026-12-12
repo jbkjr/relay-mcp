@@ -5,7 +5,7 @@ import path from "node:path";
 import { spawnFound } from "../core/executables.js";
 import { isTable, sameData } from "../core/toml.js";
 import {
-  ambiguousNote, config, entriesState, errText, first, installKind, isRelayCommand, relayCommandIdentity, isRelayEntry, jsonText as json, LAUNCHER, locate, MARKETPLACE, NO_SERVER, objection, ownNote, PLUGIN, planKit, reinstallCommand, removable, requireCli, saveJson, say, sh, Stop, step, note,
+  ambiguousNote, config, entriesState, errText, installKind, isRelayCommand, relayCommandIdentity, jsonText as json, LAUNCHER, locate, MARKETPLACE, NO_SERVER, objection, ownNote, PLUGIN, planKit, reinstallCommand, removable, requireCli, saveJson, say, sh, Stop, step, note,
   type Found, type KitFormat, type Plan, type Run,
 } from "../install/common.js";
 import { otherFamilies, otherTargets } from "../targets/index.js";

@@ -2,7 +2,7 @@
 
 Relay lets coding agents of different model families work together the way native subagents work within one family: a session hands work or a question to another family's agent, and relay launches it, confines it, routes its permission requests back, and reports. It runs on macOS only.
 
-This describes relay 1.3.1: the words its documentation, tool results and `relay doctor` use, what each means, and the words to avoid for it. Names in backticks are what you type in relay's config or a tool call.
+This describes relay 1.3.2: the words its documentation, tool results and `relay doctor` use, what each means, and the words to avoid for it. Names in backticks are what you type in relay's config or a tool call.
 
 ## Who is involved
 
@@ -192,7 +192,7 @@ _Avoid_: plugin (Claude Code's own term), add-on
 The part of a launched agent's own relay server that starts the extension MCP servers its turn was given and offers their tools as `<server>__<tool>`, forwarding a call only once it is allowed and only while the turn lasts. The servers are never configured in the agent's CLI.
 
 **Person-only request**:
-An approval request only the person can allow, in relay's approval dialog where the host is known to show it to a person, or in the host's permission prompt through `confirm`; never the root agent or a command (`relay approve`), which may only deny it. Enforced on relay's tools and commands; relay does not confine the root session's own shell. The request for consent to a session's extensions (kind `extensions`), a call of an extension server's tool (kind `mcp`), and every request from a session that holds MCP servers. Marked `person_only` where relay shows it.
+An approval request only the person can allow, in relay's approval dialog where the host is known to show it to a person, or in the host's permission prompt through `confirm`; never the root agent or a command (`relay approve`), which may only deny it. Enforced on relay's tools and commands; relay does not confine the root session's own shell. Includes consent to a session's extensions (kind `extensions`), a call of an extension server's tool (kind `mcp`), every request from a session that holds MCP servers, environment-variable disclosure (kind `env`), Codex local or raw network consent (kinds `local_network`, `raw_network`), and escalations whose policy requires person authority (`port0_authority: "person"`). Marked `person_only` where relay shows it.
 _Avoid_: consent request (that is a harness asking about an action inside its confinement)
 
 **Broker**:

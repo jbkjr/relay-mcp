@@ -1,9 +1,9 @@
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { withDefaults } from "../dist/core/config.js";
-import "./helpers.ts";
 
 test("steering: shared exception, all host and policy variants, bounded texts", async () => {
   const s = await import("../dist/core/steering.js");

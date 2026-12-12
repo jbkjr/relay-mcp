@@ -3,7 +3,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { pathToFileURL } from "node:url";
 import { atomicJson } from "./codex-pin-store.mjs";
 import { validateConfig } from "./codex-qualifier.mjs";
 import { isMain } from "./main-module.mjs";

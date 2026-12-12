@@ -97,6 +97,27 @@ test("tighter bounds and pending expiry cannot be renewed by a late allow", () =
   } finally { f.close(); }
 });
 
+test("boot fingerprint accepts legacy rounded-10s format across upgrade while rejecting reboots", () => {
+  const bootMs = 1_700_000_000_000;
+  const f1 = fixture();
+  try {
+    let boot = String(Math.round(bootMs / 10_000));
+    setOverlayClockForTests({ wall: () => 100_000, mono: () => 1000, boot: () => boot, owner: () => ({ pid: process.pid, start: "unit-start" }) });
+    const legacy = f1.request();
+    boot = `boot:${bootMs + 2_000}`;
+    assert.equal(f1.allow(legacy).state, "pending_restart");
+  } finally { f1.close(); }
+  // A rebooted clock outside tolerance still expires the pending request.
+  const f2 = fixture();
+  try {
+    let boot = String(Math.round(bootMs / 10_000));
+    setOverlayClockForTests({ wall: () => 100_000, mono: () => 1000, boot: () => boot, owner: () => ({ pid: process.pid, start: "unit-start" }) });
+    const stale = f2.request();
+    boot = `boot:${bootMs + 60_000}`;
+    assert.throws(() => f2.allow(stale), /expir/);
+  } finally { f2.close(); }
+});
+
 test("worker death recovery stops app first and retains taint until a clean reap", () => {
   const f = fixture(); try {
     const r = f.ready(); consumeOverlay(f.run, r.id, r.destinationTurn!);

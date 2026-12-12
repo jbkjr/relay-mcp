@@ -106,6 +106,52 @@ What restoring loses: the registry's record of whatever ran under the newer rele
 Newest first. Relay 1.1.4 and earlier came before the first public release; their notes are kept
 because later notes and the reference docs point into them.
 
+## Relay 1.3.2
+
+Upgrading from 1.3.1 needs no config or registry migration. The registry stays at schema 5.
+Run `relay install <host> --write` for each host you use and restart its sessions to pick up the
+updated discussion and review skills.
+
+- **Installation.** Upgrading an old Codex timeout or moving the Claude desktop entry now
+  preserves custom settings by stopping before a rewrite would discard them. Review the
+  proposed changes before using `--force`. Reinstalling also repairs a stale plugin when
+  its marketplace was missing.
+- **Terminal commands.** `relay clean ""` now fails. Omitting the run id still cleans all
+  eligible runs. `clean` and `tree` exit nonzero for unknown runs, and `chat` rejects
+  conflicting options before sending a message.
+- **Discussions and rooms.** An odd `max_turns` now ends on the caller's last message
+  without launching an extra turn. Room listings and transcripts show expiry immediately,
+  even when no worker is running.
+- **Reviews.** Oversized item numbers no longer collapse separate findings. Conflicting
+  entries for one id remain unresolved, with both positions preserved. A merge of findings
+  with different severities needs the same explicit severity from both sides.
+- **Performance.** Progress updates no longer load the entire conversation. Codex sessions
+  read their registration without loading the installer.
+
+### Codex 0.176.0: sixteen new default-on features pinned off, `daemon_updates` admitted, new bundled skills disabled
+
+Codex 0.171.0–0.176.0 adds two bundled system skills (`create-statusline` and conditional
+`match-settings-to-the-task`) to `skills/src/assets/samples/` and turns on by default seventeen
+more `Stage::Stable` features: `command_sessions_world_state`, `concurrent_reasoning_summaries`,
+`daemon_updates`, `defer_async_user_messaging`, `defer_goal_tools`, `gateway_setup_wizard`,
+`gcp_setup_wizard`, `hide_model_catalog_in_context`, `mcp_connection_sharing`,
+`mcp_lazy_stdio_startup`, `mcp_shared_repl_cwd`, `model_catalog_in_context`,
+`model_catalog_lookup`, `omit_skill_descriptions`, `pets`, `pets_creation` and `tui_workspace`.
+Relay now pre-disables both bundled skills in `codexSkillFiles()`, pins sixteen of the features off
+on 0.176.0 and later (`STAGE2_FEATURES_OFF_0176` — keeping per-session eager MCP startup with no
+`mcp_connection_sharing` pooling and keeping `list_agent_models` off), and admits `daemon_updates`
+in `STAGE2_FEATURES_ALLOWED_ON` alongside `daemon_auto_start` (Codex strips `daemon_updates` from
+CLI feature overrides, and its update loop runs only in `app-server-daemon`, not headless stdio
+`app-server`). Older Codex versions are unaffected. Details are in
+[qualification](qualification/codex-0.176.0.md). The [pin selection rules](pinned-codex.md) still apply.
+
+### Claude Code 2.1.335: seven new built-in plugins disabled
+
+Claude Code 2.1.335 adds seven built-in plugins (`cc-plugin-example-prompts`,
+`cc-plugin-hipaa-default`, `cc-plugin-keep-awake`, `cc-plugin-promos`,
+`cc-plugin-terminal-progress`, `cc-plugin-title-mark` and `cc-plugin-verbs`, with `cc-plugin-verbs`
+loaded by default under `-p`). Relay now disables all seven in `CLAUDE_BUILTIN_PLUGINS`.
+
 ## Relay 1.3.1
 
 A fix release. No config or registry migration is needed (the registry stays at schema 5), and Codex
@@ -525,7 +571,7 @@ valid; the qualifier stores new ones under `stage2-v4` (item 33, below). What ch
   Code's refusal of a call that puts the signed-in account's email into a client's identity (a
   User-Agent, a `From:` header, git's `user.email`, an SEC EDGAR identity), as an interactive
   session has. Relay's isolation still fails closed for everything else: the plugin is admitted only
-  on a Claude Code version in `VERIFIED.claudePrivacyPlugin`, now <!-- verified:claudePrivacyPlugin -->2.1.325 and 2.1.326<!-- /verified -->,
+  on a Claude Code version in `VERIFIED.claudePrivacyPlugin`, now <!-- verified:claudePrivacyPlugin -->2.1.325, 2.1.326 and 2.1.327<!-- /verified -->,
   whose copy relay read (a deny-only `tool.check` hook with the `fs.list`, `fs.read` and
   `session.identity` calls; from 2.1.326 also a `session.identity` hook that only refuses or
   withholds the identity it is asked for), and only when the init report lists it as
@@ -1249,9 +1295,9 @@ which it makes on first use and checks before every Claude turn (yours, a link, 
 sweep know only the real directory, never the link. Short homes are unaffected: no link is made.
 
 This works only because Claude Code measures that name before resolving links, which relay has
-read in <!-- verified:claudeTempLink -->2.1.302, 2.1.303, 2.1.304, 2.1.308, 2.1.325 and 2.1.326<!-- /verified --> (2.1.305 to 2.1.307 and 2.1.309 to 2.1.324 were not read
+read in <!-- verified:claudeTempLink -->2.1.302, 2.1.303, 2.1.304, 2.1.308, 2.1.325, 2.1.326 and 2.1.327<!-- /verified --> (2.1.305 to 2.1.307 and 2.1.309 to 2.1.324 were not read
 one by one; they lie between versions that measure it the same way). Relay's version gate is a floor and Claude Code
-updates itself, so on the link path relay refuses a Claude Code newer than <!-- verified:claudeTempLink:last -->2.1.326<!-- /verified --> (or one whose
+updates itself, so on the link path relay refuses a Claude Code newer than <!-- verified:claudeTempLink:last -->2.1.327<!-- /verified --> (or one whose
 version it cannot read) unless `allow_untested` is set, and says which versions. Short homes never
 meet this check.
 
@@ -1263,7 +1309,7 @@ Check after upgrading on a long-home Mac:
 - If relay refuses and names `/Users/Shared/.rn-<uid>`, something else is already
   there: another user's entry (an administrator must remove it), a directory, or a link to
   another place (an old home of yours: remove it). Relay never replaces it.
-- If it refuses because Claude Code is newer than <!-- verified:claudeTempLink:last -->2.1.326<!-- /verified -->, pin Claude Code to <!-- verified:claudeTempLink:last -->2.1.326<!-- /verified --> or older
+- If it refuses because Claude Code is newer than <!-- verified:claudeTempLink:last -->2.1.327<!-- /verified -->, pin Claude Code to <!-- verified:claudeTempLink:last -->2.1.327<!-- /verified --> or older
   (point `targets.claude.bin` at that version's binary), wait for a relay release that raises the
   ceiling, or set `"allow_untested": true` to run unverified.
 - With a uid over five digits even the short link is too long, and relay refuses Claude jobs
@@ -1599,7 +1645,7 @@ Relay 1.0's changes, gathered from the dated 1.0 sections above.
   and changes nothing. Its agents
   get relay's tools through Gemini's own tool discovery on any version relay runs, with a
   check at each launch that Gemini ran relay's discovery command (where it did not, the agent is told before its
-  prompt and the turn says so); verified live on <!-- verified:geminiToolDiscovery -->0.64.0, 0.65.0, 0.67.0 and 0.68.0<!-- /verified -->, which `relay doctor`
+  prompt and the turn says so); verified live on <!-- verified:geminiToolDiscovery -->0.64.0, 0.65.0, 0.67.0, 0.68.0, 0.69.0, 0.70.0, 0.71.0, 0.71.1 and 0.72.0<!-- /verified -->, which `relay doctor`
   reports ([gemini.md](gemini.md) §3.8). It runs only with
   `targets.gemini.child_auth: "any"` and the key file of its setup ([gemini.md](gemini.md)
   §4; [security row](security-model.md#per-harness-security)). Neither

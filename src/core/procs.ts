@@ -155,11 +155,16 @@ const ancestorRow = (r: { status: number | null; stdout: string }) => /^\s*(\d+)
  */
 export function procStart(pid: number | null | undefined, opts: { fresh?: boolean } = {}): string | null {
   if (!pid || pid <= 1) return null;
+  const t = now();
   const hit = startCache.get(pid);
-  if (!opts.fresh && hit && now() - hit.at < 2000) return hit.start;
+  if (!opts.fresh && hit && t - hit.at < 2000) return hit.start;
   const r = ps(["-o", "lstart=", "-p", String(pid)]);
   const start = r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
-  startCache.set(pid, { at: now(), start });
+  if (startCache.size >= 512) {
+    for (const [k, v] of startCache) if (t - v.at >= 2000) startCache.delete(k);
+    if (startCache.size >= 512) startCache.clear();
+  }
+  startCache.set(pid, { at: t, start });
   return start;
 }
 
@@ -360,8 +365,9 @@ function commandLines(procs: Proc[]): Map<number, string> | null {
 /** Kills each process that is still the one that was noted: same pid, same start time. */
 export function killProcs(procs: Proc[]): void {
   for (const p of procs) {
+    if (!pidAlive(p.pid)) continue;
     const r = ps(["-o", "lstart=", "-p", String(p.pid)]);
-    if (r.status !== 0 || r.stdout.trim().replace(/\s+/g, " ") !== p.start) continue;
+    if (r.status !== 0 || !sameStart(r.stdout.trim(), p.start)) continue;
     try {
       process.kill(p.pid, "SIGKILL");
     } catch {

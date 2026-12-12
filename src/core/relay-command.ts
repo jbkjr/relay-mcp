@@ -49,7 +49,7 @@ const WRAPPERS = new Set(["env", "command", "builtin", "exec", "nohup", "time", 
 // including a `--name=value` / `-o=value` whose name is not one of its value options — fails closed
 // rather than guess (defence in depth; the word recursion still catches an explicit relay).
 const WRAPPER_ARITY: Record<string, { value: Set<string>; novalue: Set<string> }> = {
-  env: { value: new Set(["-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"]), novalue: new Set(["-i", "-0", "-v", "--ignore-environment", "--null", "--debug"]) },
+  env: { value: new Set(["-u", "-C", "-P", "--unset", "--chdir"]), novalue: new Set(["-i", "-0", "-v", "--ignore-environment", "--null", "--debug"]) },
   timeout: { value: new Set(["-s", "-k", "--signal", "--kill-after"]), novalue: new Set(["-v", "-f", "-p", "--verbose", "--foreground", "--preserve-status"]) },
   stdbuf: { value: new Set(["-i", "-o", "-e", "--input", "--output", "--error"]), novalue: new Set() },
   nice: { value: new Set(["-n", "--adjustment"]), novalue: new Set() },
@@ -72,6 +72,7 @@ function commandName(words: readonly string[]): { name?: string; fail?: boolean 
     const base = path.basename(w.replace(/^[+!|]+/, ""));
     if (WRAPPERS.has(base)) {
       const arity = WRAPPER_ARITY[base];
+      let endOfOptions = false;
       // Consume this wrapper's options (and the values of value-taking ones) up to the wrapped command.
       while (i + 1 < words.length) {
         const opt = words[i + 1];
@@ -80,8 +81,7 @@ function commandName(words: readonly string[]): { name?: string; fail?: boolean 
           // End of the wrapper's options: what follows is the command (after timeout's DURATION),
           // even a word that starts with "-".
           i++;
-          const after = words[i + 1];
-          if (after !== undefined && after.startsWith("-")) return { name: path.basename(after) };
+          endOfOptions = true;
           break;
         }
         if (!opt.startsWith("-") || opt === "-") break; // the wrapped command (or a positional like timeout's DURATION)
@@ -97,6 +97,8 @@ function commandName(words: readonly string[]): { name?: string; fail?: boolean 
         if (arity.novalue.has(opt) || (!opt.startsWith("--") && opt.length > 2 && [...opt.slice(1)].every((c) => arity.novalue.has("-" + c)))) { i++; continue; } // -i / bundled -bES
         return { fail: true }; // unclassifiable option on a known wrapper: fail closed
       }
+      if (base === "timeout" && words[i + 1] !== undefined && /^\d+(?:\.\d+)?[smhd]?$/i.test(words[i + 1])) i++;
+      if (endOfOptions && words[i + 1] !== undefined && words[i + 1].startsWith("-")) return { name: path.basename(words[i + 1]) };
       continue;
     }
     if (w.startsWith("-") || /^\d+$/.test(w)) continue; // a wrapper's leftover option or numeric positional
@@ -184,10 +186,11 @@ export function runsRelayCommand(command: string | readonly string[], cwd = proc
     // - an interpreter fed by a pipe (reads its program from stdin), or given inline code we do not parse.
     if (name && INTERPRETER.test(name) && (piped || hasInlineCode(name, words))) return true;
     if (first && NEVER_RUN_ARGUMENTS.has(path.basename(first))) return false;
+    const relayCli = canonical(RELAY_CLI);
     return words.some((w) => {
       const value = /^(?:--[^=]+|[A-Za-z_][A-Za-z_0-9]*)=(.*)$/s.exec(w)?.[1];
       const candidate = (value ?? w).replace(/^[+!|]+/, "");
-      if (path.basename(candidate) === "relay" || canonical(path.resolve(cwd, candidate)) === canonical(RELAY_CLI)) return true;
+      if (path.basename(candidate) === "relay" || canonical(path.resolve(cwd, candidate)) === relayCli) return true;
       return /[\s;&|()$`]/.test(candidate) && runsRelayCommand(candidate, cwd, depth + 1);
     });
   };

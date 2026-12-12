@@ -54,7 +54,7 @@ export function toml(v: string | string[]): string {
  * What a Codex turn's preparation settled: the user's MCP servers to switch off for the agent
  * (relay-only), the agent's environment, and the released names it carries (names only).
  */
-interface CodexPrep { servers: string[]; env: NodeJS.ProcessEnv; released: readonly string[] }
+interface CodexPrep { servers: string[]; allServers?: string[]; env: NodeJS.ProcessEnv; released: readonly string[] }
 
 const codex = {
   prepare(spec: TurnSpec, tmpDir: string): CodexPrep {
@@ -68,7 +68,7 @@ const codex = {
     // Names of the MCP servers defined in the user's config, so they can be switched off for the
     // child. Plugin-provided servers are excluded here: a -c override cannot disable those (it
     // would create a second, broken entry), so they are dropped with `--disable plugins` instead.
-    const r = spawnFound(spec.config.targets.codex.bin, ["--disable", "plugins", "mcp", "list", "--json"], { encoding: "utf8", timeout: 20000, env }, env.PATH ?? "");
+    const r = spawnFound(spec.config.targets.codex.bin, ["--disable", "plugins", "mcp", "list", "--json"], { cwd: spec.cwd, encoding: "utf8", timeout: 20000, env }, env.PATH ?? "");
     // The agent is not launched unless its other MCP servers can be named and switched off:
     // they run outside its sandbox, with whatever access the user gave them.
     const refuse = (why: string) => new Error(`relay could not list Codex's MCP servers (${why}), so it cannot switch them off for a launched agent and will not start one.`);
@@ -81,7 +81,8 @@ const codex = {
       throw refuse("its output was not JSON");
     }
     if (!Array.isArray(list) || list.some((s) => !s || typeof (s as { name?: unknown }).name !== "string")) throw refuse("its output was not a list of named servers");
-    return { servers: (list as { name: string; enabled?: boolean }[]).filter((s) => s.enabled !== false).map((s) => s.name), env, released };
+    const entries = list as { name: string; enabled?: boolean }[];
+    return { servers: entries.filter((s) => s.enabled !== false).map((s) => s.name), allServers: entries.map((s) => s.name), env, released };
   },
 
   /** `model`: the model the preflight checked a faster speed against where the turn names none (a continued thread's own). */
@@ -436,13 +437,13 @@ export function codexFlags(spec: TurnSpec, servers: string[], env: NodeJS.Proces
   else if (network) set("web_search", toml("live"));
   // Stage 2 has no local environment for stdio MCP. Its tools use the HTTP broker instead.
   const relay = stage2 ? null : spec.relay;
-  if (relay) {
-    const server = serverOf(relay);
+  const relayServer = relay ? serverOf(relay) : null;
+  if (relayServer) {
     // Same name as a user-level entry: -c merges key by key, so these values replace it.
-    set("mcp_servers.relay.command", toml(server.command));
-    set("mcp_servers.relay.args", toml(server.args));
+    set("mcp_servers.relay.command", toml(relayServer.command));
+    set("mcp_servers.relay.args", toml(relayServer.args));
     set("mcp_servers.relay.env_vars", toml(CODEX_MCP_ENV_VARS));
-    for (const [k, v] of Object.entries(server.env)) set(`mcp_servers.relay.env.${k}`, toml(v));
+    for (const [k, v] of Object.entries(relayServer.env)) set(`mcp_servers.relay.env.${k}`, toml(v));
     set("mcp_servers.relay.enabled", "true");
     // Without this, Codex asks for approval of MCP tools that are not marked read-only.
     set("mcp_servers.relay.default_tools_approval_mode", toml("approve"));
@@ -497,7 +498,7 @@ export function codexFlags(spec: TurnSpec, servers: string[], env: NodeJS.Proces
   }
   const expect: Expected = {
     ...(daybreak.explicit ? { daybreak: daybreak.enabled } : {}),
-    permissions, features, relay: relay ? serverOf(relay) : null, relayOnly,
+    permissions, features, relay: relayServer, relayOnly,
     ...(stage2?.broker ? { broker: stage2.broker } : {}),
     ...(webOff ? { webSearch: "disabled" as const } : {}),
     accountLogin: authFor(cfg, "codex") === "login",

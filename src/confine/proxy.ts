@@ -145,32 +145,75 @@ export function localInterfaceAddresses(): Set<string> {
   return out;
 }
 
-/**
- * An address in one canonical form, so two spellings of the same address compare equal: the zone id
- * is dropped; an IPv4-mapped or -compatible IPv6 address (`::ffff:1.2.3.4`, the hex `::ffff:0102:0304`,
- * `::1.2.3.4`) becomes the dotted IPv4 it carries; any other IPv6 is expanded to its eight zero-padded
- * groups. So the machine's own `93.184.216.34` matches a name that resolves to `::ffff:93.184.216.34`.
- */
-export function canonicalAddress(ip: string): string {
-  const a = ip.split("%")[0].toLowerCase();
-  const v4 = /^::(?:ffff:(?:0:)?)?(\d+\.\d+\.\d+\.\d+)$/.exec(a)?.[1];
-  if (v4) return v4;
-  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(a);
-  if (mapped) {
-    const [hi, lo] = [parseInt(mapped[1], 16), parseInt(mapped[2], 16)];
-    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+/** Parses a valid IPv6 address (without zone id) into its eight 16-bit words, including embedded IPv4 suffixes. */
+function ipv6Words(ip: string): number[] | null {
+  if (!net.isIPv6(ip)) return null;
+  let norm = ip.toLowerCase();
+  const v4 = /:(\d+\.\d+\.\d+\.\d+)$/.exec(norm);
+  if (v4) {
+    const octets = v4[1].split(".").map(Number);
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    norm = `${norm.slice(0, v4.index)}:${hi}:${lo}`;
   }
-  return net.isIPv6(a) ? expandIPv6(a) : a;
-}
-
-/** An IPv6 address as eight colon-separated four-hex-digit groups (so compressed and full forms compare equal). */
-function expandIPv6(ip: string): string {
-  const [head, tail] = ip.split("::");
+  const [head, tail] = norm.split("::");
   const left = head ? head.split(":") : [];
   const right = tail !== undefined ? (tail ? tail.split(":") : []) : [];
   const gap = tail !== undefined ? 8 - left.length - right.length : 0;
   const groups = [...left, ...Array(Math.max(gap, 0)).fill("0"), ...right];
-  return groups.map((g) => (g || "0").padStart(4, "0")).join(":");
+  if (groups.length !== 8) return null;
+  return groups.map((g) => parseInt(g || "0", 16));
+}
+
+/** Extracts the embedded IPv4 address from IPv4-mapped (::ffff:0:0/96), IPv4-translated (::ffff:0:0:0/96), or IPv4-compatible (::/96, excluding :: and ::1) words. */
+function embeddedIPv4(w: readonly number[]): string | null {
+  if (w[0] !== 0 || w[1] !== 0 || w[2] !== 0 || w[3] !== 0) return null;
+  const mapped = w[4] === 0 && w[5] === 0xffff;
+  const translated = w[4] === 0xffff && w[5] === 0;
+  const compat = w[4] === 0 && w[5] === 0 && (w[6] !== 0 || w[7] > 1);
+  if (!mapped && !translated && !compat) return null;
+  return `${w[6] >> 8}.${w[6] & 255}.${w[7] >> 8}.${w[7] & 255}`;
+}
+
+/**
+ * An address in one canonical form, so two spellings of the same address compare equal: the zone id
+ * is dropped; an IPv4-mapped, -translated or -compatible IPv6 address (`::ffff:1.2.3.4`, the hex
+ * `::ffff:0102:0304`, uncompressed `0:0:0:0:0:ffff:0102:0304`, `::1.2.3.4`) becomes the dotted IPv4
+ * it carries; any other IPv6 is expanded to its eight zero-padded groups. So the machine's own
+ * `93.184.216.34` matches a name that resolves to `::ffff:93.184.216.34`.
+ */
+export function canonicalAddress(ip: string): string {
+  const a = ip.split("%")[0].toLowerCase();
+  const words = ipv6Words(a);
+  if (!words) return a;
+  const v4 = embeddedIPv4(words);
+  if (v4) return v4;
+  return words.map((w) => w.toString(16).padStart(4, "0")).join(":");
+}
+
+/** Builds a BlockList covering `subnets` (`address/prefix`, the interface's own address allowed in place of the network's). */
+function subnetBlockList(subnets: readonly string[]): net.BlockList {
+  const list = new net.BlockList();
+  for (const cidr of subnets) {
+    const at = cidr.lastIndexOf("/");
+    const addr = cidr.slice(0, at).split("%")[0];
+    const prefix = Number(cidr.slice(at + 1));
+    const kind = net.isIP(addr);
+    if (at < 0 || !kind || !Number.isInteger(prefix)) continue;
+    // An IPv4-mapped interface address is judged by the IPv4 address it carries, like a destination.
+    const v4 = kind === 6 ? canonicalAddress(addr) : addr;
+    try {
+      if (net.isIPv4(v4)) list.addSubnet(v4, kind === 6 ? Math.max(prefix - 96, 0) : prefix, "ipv4");
+      else list.addSubnet(addr, prefix, "ipv6");
+    } catch {}
+  }
+  return list;
+}
+
+function inBlockList(ip: string, list: net.BlockList): boolean {
+  const a = canonicalAddress(ip);
+  const kind = net.isIP(a);
+  return kind === 4 ? list.check(a, "ipv4") : kind === 6 ? list.check(a, "ipv6") : false;
 }
 
 /**
@@ -189,23 +232,7 @@ export function localSubnets(): string[] {
 
 /** Whether `ip` lies in one of `subnets` (`address/prefix`, the interface's own address allowed in place of the network's). */
 export function onLink(ip: string, subnets: readonly string[]): boolean {
-  const list = new net.BlockList();
-  for (const cidr of subnets) {
-    const at = cidr.lastIndexOf("/");
-    const addr = cidr.slice(0, at).split("%")[0];
-    const prefix = Number(cidr.slice(at + 1));
-    const kind = net.isIP(addr);
-    if (at < 0 || !kind || !Number.isInteger(prefix)) continue;
-    // An IPv4-mapped interface address is judged by the IPv4 address it carries, like a destination.
-    const v4 = kind === 6 ? canonicalAddress(addr) : addr;
-    try {
-      if (net.isIPv4(v4)) list.addSubnet(v4, kind === 6 ? Math.max(prefix - 96, 0) : prefix, "ipv4");
-      else list.addSubnet(addr, prefix, "ipv6");
-    } catch {}
-  }
-  const a = canonicalAddress(ip);
-  const kind = net.isIP(a);
-  return kind === 4 ? list.check(a, "ipv4") : kind === 6 ? list.check(a, "ipv6") : false;
+  return inBlockList(ip, subnetBlockList(subnets));
 }
 
 /**
@@ -219,10 +246,11 @@ export function onLink(ip: string, subnets: readonly string[]): boolean {
  * public addresses to try, or the reason to refuse.
  */
 export function screenAddresses(addresses: string[], local: Set<string> = localInterfaceAddresses(), subnets: readonly string[] = localSubnets()): { addresses: string[] } | { reason: string; address: string } {
+  const onLinkList = subnets.length ? subnetBlockList(subnets) : null;
   for (const a of addresses) {
     if (!publicAddress(a)) return { reason: "private-address", address: a };
     if (local.has(canonicalAddress(a))) return { reason: "local-interface-address", address: a };
-    if (onLink(a, subnets)) return { reason: "on-link-address", address: a };
+    if (onLinkList && inBlockList(a, onLinkList)) return { reason: "on-link-address", address: a };
   }
   return { addresses };
 }
@@ -232,14 +260,11 @@ export function publicAddress(ip: string): boolean {
   const kind = net.isIP(ip);
   if (kind === 4) return !BLOCKED.check(ip, "ipv4");
   if (kind !== 6) return false;
-  // IPv4-mapped and -compatible forms are judged by the IPv4 address they carry.
-  const v4 = /^::(?:ffff:(?:0:)?)?(\d+\.\d+\.\d+\.\d+)$/i.exec(ip)?.[1];
+  // IPv4-mapped, -translated and -compatible forms are judged by the IPv4 address they carry.
+  const words = ipv6Words(ip);
+  if (!words) return false;
+  const v4 = embeddedIPv4(words);
   if (v4) return publicAddress(v4);
-  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ip);
-  if (mapped) {
-    const [hi, lo] = [parseInt(mapped[1], 16), parseInt(mapped[2], 16)];
-    return publicAddress(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
-  }
   return !BLOCKED.check(ip, "ipv6");
 }
 
@@ -538,84 +563,93 @@ async function openPublicProxy(opts: ProxyOptions): Promise<TurnProxy> {
     client.resume();
   };
 
-  const server = http.createServer(async (req, res) => {
-    const withToken = authorised(req, token);
-    if (withToken) sawToken = true;
-    req.on("error", () => {});
-    let u: URL | null = null;
-    try {
-      u = new URL(req.url ?? "");
-    } catch {}
-    // Absolute-form plain HTTP only: what a client sends a proxy. Its path is never logged.
-    if (!u || u.protocol !== "http:" || !u.hostname) {
-      log({ event: "deny", reason: "not-absolute-http", target: `${req.method} ${(req.url ?? "").slice(0, 40)}`, via: req.method, token: withToken });
-      return void res.writeHead(400, { "content-type": "text/plain", connection: "close" }).end("relay proxy: send an absolute http:// URL, or CONNECT\n");
-    }
-    const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
-    const port = Number(u.port || 80);
-    // Host must select the same service as the screened absolute request-target.
-    let header: URL | undefined;
-    try { header = req.headers.host ? new URL(`http://${req.headers.host}`) : undefined; } catch {}
-    if (u.username || u.password || (req.headers.host && (!header || header.host.toLowerCase() !== u.host.toLowerCase()))) {
-      log({ event: "deny", reason: "authority-disagreement", target: u.host, via: req.method, token: withToken });
-      return void res.writeHead(400, { connection: "close" }).end("relay proxy: Host and request-target disagree\n");
-    }
-    if (withToken) tokened(host);
-    const toStub = Boolean(stub && withToken && host === stub.host);
-    const d = { target: `${net.isIPv6(host) ? `[${host}]` : host}:${port}`, via: req.method, token: withToken, ...(toStub ? { stub: true as const } : {}) };
-    req.pause();
-    let addresses: string[];
-    try {
-      addresses = await screen(host, port, toStub);
-    } catch (e) {
-      log({ event: "deny", reason: reasonOf(e), ...d });
-      return void res.writeHead(403, { "content-type": "text/plain", connection: "close" }).end(`${REFUSED} (${host}: ${reasonOf(e)})\n`);
-    }
-    const up = await dial(addresses, port, d);
-    if (!up) return void (res.headersSent ? res.destroy() : res.writeHead(502, { connection: "close" }).end());
-    log({ event: "allow", ...d, address: up.address });
-    const headers = endToEnd(req.headers);
-    headers.host = u.host;
-    const out = http.request({ createConnection: () => up.socket, method: req.method, path: u.pathname + u.search, headers });
-    out.on("response", (r) => {
-      res.writeHead(r.statusCode ?? 502, r.statusMessage, endToEnd(r.headers));
-      r.pipe(res);
-    });
-    out.on("error", () => (res.headersSent ? res.destroy() : res.writeHead(502, { connection: "close" }).end()));
-    res.on("close", () => up.socket.destroy());
-    req.pipe(out);
-    req.resume();
+  const server = http.createServer((req, res) => {
+    void (async () => {
+      const withToken = authorised(req, token);
+      if (withToken) sawToken = true;
+      req.on("error", () => {});
+      let u: URL | null = null;
+      try {
+        u = new URL(req.url ?? "");
+      } catch {}
+      // Absolute-form plain HTTP only: what a client sends a proxy. Its path is never logged.
+      if (!u || u.protocol !== "http:" || !u.hostname) {
+        log({ event: "deny", reason: "not-absolute-http", target: `${req.method} ${(req.url ?? "").slice(0, 40)}`, via: req.method, token: withToken });
+        return void res.writeHead(400, { "content-type": "text/plain", connection: "close" }).end("relay proxy: send an absolute http:// URL, or CONNECT\n");
+      }
+      const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
+      const port = Number(u.port || 80);
+      // Host must select the same service as the screened absolute request-target.
+      let header: URL | undefined;
+      try { header = req.headers.host ? new URL(`http://${req.headers.host}`) : undefined; } catch {}
+      if (u.username || u.password || (req.headers.host && (!header || header.host.toLowerCase() !== u.host.toLowerCase()))) {
+        log({ event: "deny", reason: "authority-disagreement", target: u.host, via: req.method, token: withToken });
+        return void res.writeHead(400, { connection: "close" }).end("relay proxy: Host and request-target disagree\n");
+      }
+      if (withToken) tokened(host);
+      const toStub = Boolean(stub && withToken && host === stub.host);
+      const d = { target: `${net.isIPv6(host) ? `[${host}]` : host}:${port}`, via: req.method, token: withToken, ...(toStub ? { stub: true as const } : {}) };
+      req.pause();
+      let addresses: string[];
+      try {
+        addresses = await screen(host, port, toStub);
+      } catch (e) {
+        log({ event: "deny", reason: reasonOf(e), ...d });
+        if (closed || res.destroyed || res.writableEnded) return void res.destroy();
+        return void res.writeHead(403, { "content-type": "text/plain", connection: "close" }).end(`${REFUSED} (${host}: ${reasonOf(e)})\n`);
+      }
+      if (closed || res.destroyed || res.writableEnded) return void res.destroy();
+      const up = await dial(addresses, port, d);
+      if (!up) return void (res.destroyed || res.writableEnded ? res.destroy() : res.headersSent ? res.destroy() : res.writeHead(502, { connection: "close" }).end());
+      if (closed || res.destroyed || res.writableEnded) return void up.socket.destroy();
+      log({ event: "allow", ...d, address: up.address });
+      const headers = endToEnd(req.headers);
+      headers.host = u.host;
+      const out = http.request({ createConnection: () => up.socket, method: req.method, path: u.pathname + u.search, headers });
+      out.on("response", (r) => {
+        if (res.destroyed || res.writableEnded) return void r.destroy();
+        res.writeHead(r.statusCode ?? 502, r.statusMessage, endToEnd(r.headers));
+        r.pipe(res);
+      });
+      out.on("error", () => (res.headersSent || res.destroyed || res.writableEnded ? res.destroy() : res.writeHead(502, { connection: "close" }).end()));
+      res.on("close", () => up.socket.destroy());
+      req.pipe(out);
+      req.resume();
+    })().catch(() => { try { res.destroy(); } catch {} });
   });
   server.on("clientError", (_err, sock) => sock.destroy());
-  server.on("connect", async (req: IncomingMessage, client: net.Socket, head: Buffer) => {
-    client.on("error", () => {});
-    if (closed) return void client.destroy();
-    const target = req.url ?? "";
-    const withToken = authorised(req, token);
-    if (withToken) sawToken = true;
-    const p0 = parseTarget(target);
-    if (withToken && p0) tokened(p0.host);
-    const d = { target, via: "CONNECT", token: withToken };
-    const refuse = (code: number, reason: string) => {
-      log({ event: "deny", reason, ...d });
-      client.end(`HTTP/1.1 ${code} ${http.STATUS_CODES[code]}\r\nProxy-Agent: relay\r\nX-Relay-Refused: ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-    };
-    const p = p0;
-    if (!p) return refuse(400, "bad-target");
-    client.pause();
-    let addresses: string[];
-    try {
-      addresses = await screen(p.host, p.port);
-    } catch (e) {
-      return refuse(403, reasonOf(e));
-    }
-    if (closed || client.destroyed) return void client.destroy();
-    const up = await dial(addresses, p.port, d);
-    if (!up) return void (closed || client.destroyed ? client.destroy() : client.end("HTTP/1.1 502 Bad Gateway\r\nProxy-Agent: relay\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"));
-    if (client.destroyed) return void up.socket.destroy();
-    log({ event: "allow", ...d, address: up.address });
-    client.write("HTTP/1.1 200 Connection Established\r\nProxy-Agent: relay\r\n\r\n");
-    join(client, up.socket, head);
+  server.on("connect", (req: IncomingMessage, client: net.Socket, head: Buffer) => {
+    void (async () => {
+      client.on("error", () => {});
+      if (closed) return void client.destroy();
+      const target = req.url ?? "";
+      const withToken = authorised(req, token);
+      if (withToken) sawToken = true;
+      const p0 = parseTarget(target);
+      if (withToken && p0) tokened(p0.host);
+      const d = { target, via: "CONNECT", token: withToken };
+      const refuse = (code: number, reason: string) => {
+        log({ event: "deny", reason, ...d });
+        const safeReason = reason.replace(/[\r\n]+/g, " ");
+        client.end(`HTTP/1.1 ${code} ${http.STATUS_CODES[code]}\r\nProxy-Agent: relay\r\nX-Relay-Refused: ${safeReason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+      };
+      const p = p0;
+      if (!p) return refuse(400, "bad-target");
+      client.pause();
+      let addresses: string[];
+      try {
+        addresses = await screen(p.host, p.port);
+      } catch (e) {
+        return refuse(403, reasonOf(e));
+      }
+      if (closed || client.destroyed) return void client.destroy();
+      const up = await dial(addresses, p.port, d);
+      if (!up) return void (closed || client.destroyed ? client.destroy() : client.end("HTTP/1.1 502 Bad Gateway\r\nProxy-Agent: relay\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"));
+      if (client.destroyed) return void up.socket.destroy();
+      log({ event: "allow", ...d, address: up.address });
+      client.write("HTTP/1.1 200 Connection Established\r\nProxy-Agent: relay\r\n\r\n");
+      join(client, up.socket, head);
+    })().catch(() => { try { client.destroy(); } catch {} });
   });
 
   /**
@@ -683,6 +717,10 @@ async function openPublicProxy(opts: ProxyOptions): Promise<TurnProxy> {
         if (cmd !== 1) {
           log({ event: "deny", reason: "not-connect", ...d });
           return void c.end(reply(7));
+        }
+        if (port < 1) {
+          log({ event: "deny", reason: "bad-port", ...d });
+          return void c.end(reply(2));
         }
         void (async () => {
           let addresses: string[];

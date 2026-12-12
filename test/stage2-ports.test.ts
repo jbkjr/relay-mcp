@@ -1,3 +1,4 @@
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -5,7 +6,6 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import "./helpers.ts";
 import {
   bindHosts, busyPorts, CONTROL_PLANE_PATTERNS, deniedTcpPorts, portHeld, interfaceAddresses, JOB_BLOCK_SIZE, leaseTurnPorts, listeningSnapshot, loopbackAliasProblem,
   lsofListeners, nettopListeners, parseListeningSnapshot, RELAY_PORT_RANGE, rangePorts, snapshotOf, STATIC_DENIED_TCP, STATIC_DENIED_UDP, watchInterfaces,
@@ -166,7 +166,7 @@ test("busyPorts: finds this test's own listener by a bind test, and nothing on a
 
 test("busyPorts: a listener on a link-local address alone (fe80::1%lo0) is found; bind hosts carry their interface (review R6)", async () => {
   const hosts = bindHosts({ lo0: [{ address: "127.0.0.1", family: "IPv4" }, { address: "fe80::1", family: "IPv6" }], en0: [{ address: "fe80::aa%en0", family: "IPv6" }, { address: "192.168.1.5", family: "IPv4" }] } as never);
-  assert.deepEqual(hosts, ["127.0.0.1", "::1", "::", "fe80::1%lo0", "fe80::aa%en0", "192.168.1.5"]);
+  assert.deepEqual(hosts, ["127.0.0.1", "0.0.0.0", "::1", "::", "fe80::1%lo0", "fe80::aa%en0", "192.168.1.5"]);
   const srv = net.createServer();
   await new Promise<void>((r, j) => { srv.once("error", j); srv.listen({ port: 0, host: "fe80::1%lo0" }, r); });
   const taken = (srv.address() as net.AddressInfo).port;

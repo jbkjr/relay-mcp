@@ -3,7 +3,7 @@
 // untrusted folder relay runs it in). They are offered on every version relay's general version gate
 // lets run: what keeps them safe is relay's sandbox and broker, not the harness version. Whether
 // discovery ran is checked at each launch instead (backends/gemini.ts, PreparedState.beforePrompt);
-// the versions TargetDef.toolDiscovery names are those it was verified on live, for doctor and notes.
+// TargetDef.toolDiscovery lists versions checked live or by source comparison for doctor and notes.
 import type { Target, TargetDef } from "../targets/types.js";
 import { targetDef } from "../targets/index.js";
 
@@ -14,7 +14,7 @@ const FULL_VERSION = /\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?/;
 export const fullVersionOf = (text: string | null | undefined): string | null => (text ? (FULL_VERSION.exec(text)?.[0] ?? null) : null);
 
 /**
- * Whether relay's tools through `def`'s tool discovery were verified live on `version`, matched
+ * Whether relay's tools through `def`'s tool discovery were checked on `version`, matched
  * whole: a pre-release or build of a verified version is not it. Informational: an unverified
  * version still gets the tools, and each launch checks that discovery ran.
  */

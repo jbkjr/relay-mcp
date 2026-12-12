@@ -7,8 +7,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { hookedFrontmatter, settingsAnswerForPerson } from "../dist/core/claude-settings.js";
 import { harness, INTERACTIVE_CLAUDE } from "./helpers.ts";
+import { hookedFrontmatter, settingsAnswerForPerson } from "../dist/core/claude-settings.js";
 
 type Case = { front: string; claude: "hooks" | "none"; relay: "accept" | "withhold" };
 

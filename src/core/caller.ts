@@ -635,7 +635,9 @@ export function admitWork(
     never = checkpointNever(caller.runId, "grant");
   } catch (err) { return { reason: (err as Error).message }; }
   // Check caller authority before examining a requested root's contents/identities.
-  const neverProblem = neverGrantProblem(never, g.grant ?? o.kept ?? {}, o.mode === "write" && o.worktree ? [o.worktree] : []);
+  const rawEffective = g.grant ?? o.kept ?? {};
+  const effectiveForNever = o.mode === "write" ? rawEffective : { ...(rawEffective.network ? { network: true } : {}), ...(rawEffective.env?.length ? { env: rawEffective.env } : {}) };
+  const neverProblem = neverGrantProblem(never, effectiveForNever, o.mode === "write" && o.worktree ? [o.worktree] : []);
   if (neverProblem) return { reason: !g.grant && o.mode === "write" ? keptGrantRefusal(keptGrantProblem(o.kept?.write_paths ?? [], cfg) ?? neverProblem) : neverProblem };
   const envProblem = environmentAdmission(caller.runId, target, g.grant?.env ?? []);
   if (envProblem) return { reason: envProblem };

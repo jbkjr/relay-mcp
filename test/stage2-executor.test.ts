@@ -1,3 +1,4 @@
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -6,7 +7,6 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import "./helpers.ts";
 import { executorEnv, executorPolicy, executorToken, openStage2, setInterfaceReaderForTests, setLeaseOptionsForTests, STAGE2_ENVIRONMENT_ID, sweepTurnSurvivors } from "../dist/backends/codex-env.js";
 import { startCodexAppTurn } from "../dist/backends/codex-app.js";
 import { sandboxAllows, sandboxCheckHelper, sandboxCheckUnavailable, sandboxReports, setSandboxCheckHelperForTests } from "../dist/confine/sbcheck.js";

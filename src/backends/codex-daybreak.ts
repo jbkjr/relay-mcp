@@ -14,13 +14,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { olderVersion, versionOf } from "../targets/index.js";
-import { probeVersion } from "./cli-version.js";
+import { olderVersion } from "../targets/index.js";
+import { installedVersion } from "./cli-version.js";
 
 export const DAYBREAK_VERSION = [0, 163, 0] as const;
 export function codexVersion(bin: string, env: NodeJS.ProcessEnv = process.env): number[] | null {
-  const r = probeVersion("codex", bin, env);
-  return r.status === 0 ? versionOf(r.stdout) : null;
+  return installedVersion("codex", bin, env);
 }
 
 /** Codex 0.163.0's ModelsCacheEntry / ModelInfo: exact slugs and caller-specific access programs.

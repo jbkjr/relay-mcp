@@ -4,9 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { scratchEnv, scratchOnly } from "./helpers.ts";
 import { prepareLaunch, type ConfinementPolicy, type HarnessState } from "../dist/confine/index.js";
 import { seatbelt, seatbeltLaunch, seatbeltProfile, SANDBOX_EXEC } from "../dist/confine/seatbelt.js";
-import { scratchEnv, scratchOnly } from "./helpers.ts";
 
 const macOS = process.platform === "darwin" && fs.existsSync(SANDBOX_EXEC);
 

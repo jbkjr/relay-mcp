@@ -4,11 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { CLI } from "./helpers.ts";
 import { closeDbForTests, createRun, db, recordLaunchLeader } from "../dist/core/db.js";
 import { withDefaults } from "../dist/core/config.js";
 import { launchedTree, type PresenceProbe, type Row } from "../dist/core/presence.js";
 import { requestUnchanged } from "../dist/core/approvals.js";
-import { CLI } from "./helpers.ts";
 
 /** A process-table snapshot from rows [pid, parent, pgid, start]. */
 function table(...rows: [number, number, number, string][]): Map<number, Row> {
@@ -229,10 +229,39 @@ test("presence: chat --say refuses in a launched agent's environment and inserts
     const print = spawnSync(process.execPath, [CLI, "chat", "d_chat", "--print"], { env: launched, encoding: "utf8" });
     assert.equal(print.status, 0, print.stderr);
     assert.match(print.stdout, /# Discussion d_chat/);
+    for (const args of [["--print", "--say", "oops"], ["--say", "--print"], ["--say", "oops", "extra"], ["--prnit"]]) {
+      const bad = spawnSync(process.execPath, [CLI, "chat", "d_chat", ...args], { env: base, input: "", encoding: "utf8" });
+      assert.equal(bad.status, 2, args.join(" "));
+      assert.match(bad.stderr, /usage: relay chat/);
+      assert.equal(injected(), 0, "invalid arguments never send a message");
+    }
     // From the person's own terminal (no marker, nothing launched), --say injects.
     const own = spawnSync(process.execPath, [CLI, "chat", "d_chat", "--say", "from the person"], { env: base, encoding: "utf8" });
     assert.equal(own.status, 0, own.stderr);
     assert.equal(JSON.parse(own.stdout).injected, true);
     assert.equal(injected(), 1);
+    const flagText = spawnSync(process.execPath, [CLI, "chat", "--say", "--verbose helped", "d_chat"], { env: base, encoding: "utf8" });
+    assert.equal(flagText.status, 0, flagText.stderr);
+    assert.equal(injected(), 2);
+  } finally { cleanup(); }
+});
+
+test("CLI: an empty run argument cannot become a global clean, and unknown runs exit nonzero", () => {
+  const { cleanup } = scratch();
+  try {
+    const invoke = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", timeout: 10000 });
+    for (const args of [["tree", "--wtch"], ["tree", "a", "b"], ["cancel", "j_1", "j_2"], ["cancel", "j_1", "--dry-run"], ["chat", "d_1", "--say"], ["clean", "   "]]) {
+      const r = invoke(...args);
+      assert.equal(r.status, 2, `relay ${args.join(" ")}: ${r.stderr}`);
+      assert.match(r.stderr, /usage: relay/);
+    }
+    const empty = invoke("clean", "");
+    assert.equal(empty.status, 2, empty.stdout + empty.stderr);
+    assert.match(empty.stderr, /usage: relay clean/);
+    for (const cmd of ["clean", "tree"]) {
+      const missing = invoke(cmd, "run_missing");
+      assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+      assert.match(missing.stdout, /unknown run run_missing/);
+    }
   } finally { cleanup(); }
 });

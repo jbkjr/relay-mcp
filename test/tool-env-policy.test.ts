@@ -1,10 +1,10 @@
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
-import "./helpers.ts";
 import { ConfigSchema, withDefaults, loadConfig } from "../dist/core/config.js";
 import { effectiveChildEnv, selectEnvironment, runtimeEnvironment, validatedProxy, BACKEND_ENVIRONMENT_SCRUBS } from "../dist/core/env-policy.js";
 import { childEnv, agentEnv } from "../dist/backends/env.js";

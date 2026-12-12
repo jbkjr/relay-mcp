@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { adoptRun, alive, CLI, terminalApprove, forEachTarget, harness, INTERACTIVE_CLAUDE, reached, release, sleep, task, until, type Rec, type Rule, UNAVAILABLE_REPLY } from "./helpers.ts";
 import { staysSandboxed } from "../dist/core/approvals.js";
 import { acknowledgesCancel } from "../dist/mcp/elicit.js";
 import { shown } from "../dist/core/shown.js";
-import { adoptRun, alive, CLI, terminalApprove, forEachTarget, harness, INTERACTIVE_CLAUDE, reached, release, sleep, task, until, type Rec, type Rule, UNAVAILABLE_REPLY } from "./helpers.ts";
 
 // A request is a shell command to run outside the sandbox, or a stub request object ({ web: "query" }, say).
 // Under the never floor a Claude job's command requests are refused before they are filed (core/approvals.ts),

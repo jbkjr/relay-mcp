@@ -4,10 +4,10 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { test } from "node:test";
+import { harness, hostFor, scratchEnv, scratchOnly, STUB_TARGETS, task, until, type Harness, type Rec, type Rule } from "./helpers.ts";
 import { confinement } from "../dist/confine/index.js";
 import { sandboxed, SANDBOX_EXEC } from "../dist/confine/seatbelt.js";
 import { procStart } from "../dist/core/procs.js";
-import { harness, hostFor, scratchEnv, scratchOnly, STUB_TARGETS, task, until, type Harness, type Rec, type Rule } from "./helpers.ts";
 
 const macOS = process.platform === "darwin" && fs.existsSync(SANDBOX_EXEC);
 const STUBS = path.resolve(import.meta.dirname, "stubs");

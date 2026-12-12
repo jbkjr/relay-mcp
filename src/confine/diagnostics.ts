@@ -80,10 +80,26 @@ export function streamSandboxDenials(tag: string, onDenial: (d: SandboxDenial) =
     markReady();
     return { ready, close() {} };
   }
-  child.on("error", () => markReady());
+  child.on("error", () => { clearTimeout(graceTimer); markReady(); });
+  child.once("close", () => { clearTimeout(graceTimer); markReady(); });
   // Give log stream a bounded time to attach; the launch waits for this, not forever.
   const graceTimer = setTimeout(markReady, opts.attachMs ?? 2000);
   if (typeof graceTimer.unref === "function") graceTimer.unref();
+  const stop = () => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(graceTimer);
+    markReady();
+    try {
+      // The whole group: the watchdog shell and log stream with it. Only while the shell that
+      // leads it is still relay's child, not yet reaped: Node reaps a child and records its exit
+      // (exitCode or signalCode) in one step, and until then the pid, and so the group id, cannot
+      // be reused. Once reaped, the id may be another process's group, and the stream has gone.
+      if (child?.pid && child.exitCode === null && child.signalCode === null) sendGroupSignal(child.pid, "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  };
   let buf = "";
   let banner = false;
   child.stdout?.setEncoding("utf8");
@@ -94,11 +110,12 @@ export function streamSandboxDenials(tag: string, onDenial: (d: SandboxDenial) =
       clearTimeout(graceTimer);
       markReady();
     }
+    if (closed || seen >= limit) return;
     buf += chunk;
     for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
       const line = buf.slice(0, i);
       buf = buf.slice(i + 1);
-      if (seen >= limit) continue;
+      if (seen >= limit) break;
       const d = parseDenial(line, tag);
       if (d) {
         seen++;
@@ -107,24 +124,9 @@ export function streamSandboxDenials(tag: string, onDenial: (d: SandboxDenial) =
         } catch {
           // The sink's problem is not the turn's.
         }
+        if (seen >= limit) { stop(); break; }
       }
     }
   });
-  return {
-    ready,
-    close() {
-      if (closed) return;
-      closed = true;
-      clearTimeout(graceTimer);
-      try {
-        // The whole group: the watchdog shell and log stream with it. Only while the shell that
-        // leads it is still relay's child, not yet reaped: Node reaps a child and records its exit
-        // (exitCode or signalCode) in one step, and until then the pid, and so the group id, cannot
-        // be reused. Once reaped, the id may be another process's group, and the stream has gone.
-        if (child?.pid && child.exitCode === null && child.signalCode === null) sendGroupSignal(child.pid, "SIGKILL");
-      } catch {
-        // Already gone.
-      }
-    },
-  };
+  return { ready, close: stop };
 }

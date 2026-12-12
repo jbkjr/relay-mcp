@@ -1,12 +1,12 @@
 // Which `relay` on PATH doctor accepts as this relay (install/common.ts relayCommandKind): the
 // launcher of this install, or npm's global command for this installed package, judged by where the
 // command leads and where it sits, never by its name. Everything else is not this relay.
+import "./helpers.ts";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import "./helpers.ts";
 import { relativePathEntryBefore, relayCommandKind } from "../dist/install/common.js";
 
 const PKG = { name: "@jbkjr/relay", version: "1.1.4", bin: { relay: "dist/cli.js" } };

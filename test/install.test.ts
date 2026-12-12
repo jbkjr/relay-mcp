@@ -8,12 +8,12 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { parse } from "smol-toml";
+import { CLI, hostVar } from "./helpers.ts";
 import { managedSettings } from "../dist/core/claude-settings.js";
 import { SCHEMA_VERSION } from "../dist/core/db.js";
 import { leftTempsLine } from "../dist/core/retention.js";
 import { codexBlock } from "../dist/hosts/codex.js";
 import { RELAY_CODEX_CONFIG, RELAY_CODEX_HOME_MARKER } from "../dist/backends/codex-pin.js";
-import { CLI, hostVar } from "./helpers.ts";
 
 // Everything here runs against a temporary HOME and CODEX_HOME, with fake `claude` and `codex`
 // executables first on a PATH that does not reach the real ones. Nothing touches the real home.
@@ -212,6 +212,41 @@ boxed("install codex: the previous default timeout upgrades even with the curren
   const upgraded = b.relay(["install", "codex", "--write"]);
   assert.equal(upgraded.status, 0, upgraded.all);
   assert.equal(relayTable(b.toml).tool_timeout_sec, 11400);
+});
+
+boxed("install codex: upgrading the previous default timeout protects additional settings", (b) => {
+  const previous = codexBlock().replace("tool_timeout_sec = 11400", "tool_timeout_sec = 3600");
+  for (const extra of ['RELAY_NODE = "/opt/node/bin/node"', ""]) {
+    const before = `${USER_TOML}${previous}\n[mcp_servers.relay.env]\n${extra}\n`;
+    write(b.toml, before);
+    const result = b.relay(["install", "codex", "--write"]);
+    assert.notEqual(result.status, 0, result.all);
+    assert.match(result.stderr, /carries settings relay did not write \(env(?:\.RELAY_NODE)?\)/);
+    assert.equal(read(b.toml), before);
+    assert.deepEqual(b.changes(), []);
+  }
+  const saved = read(b.toml);
+  const forced = b.relay(["install", "codex", "--write", "--force"]);
+  assert.equal(forced.status, 0, forced.all);
+  assert.deepEqual(relayTable(b.toml), INTENDED);
+  assert.equal(read(`${b.toml}.bak-relay`), saved);
+});
+
+boxed("install codex: keeping a matching block records its location for uninstall", (b) => {
+  write(b.toml, USER_TOML + codexBlock());
+  for (const existingRecord of [false, true]) {
+    if (existingRecord) {
+      const rec = JSON.parse(read(b.record));
+      delete rec.hosts.codex.resources.config.file;
+      write(b.record, JSON.stringify(rec));
+    }
+    const install = b.relay(["install", "codex", "--write"]);
+    assert.equal(install.status, 0, install.all);
+    assert.equal(JSON.parse(read(b.record)).hosts.codex.resources.config.file, b.toml);
+    const moved = b.relay(["uninstall", "codex", "--write"], { CODEX_HOME: path.join(b.tmp, "another-home") });
+    assert.notEqual(moved.status, 0, moved.all);
+    assert.match(moved.stderr, /CODEX_HOME is not what it was/);
+  }
 });
 
 boxed("install codex: the pre-T3-marker registration upgrades idempotently and both forms uninstall cleanly", (b) => {
@@ -1563,6 +1598,19 @@ boxed("install claude-desktop: relay's entry under its earlier name, relay, is m
   assert.deepEqual(Object.keys(JSON.parse(read(b.desktop)).mcpServers), ["relay-desktop"]);
 });
 
+boxed("install claude-desktop: moving a current entry from the old name protects additional settings", (b) => {
+  write(b.desktop, JSON.stringify(DESKTOP));
+  assert.equal(b.relay(["install", "claude-desktop", "--write"]).status, 0);
+  const entry = JSON.parse(read(b.desktop)).mcpServers["relay-desktop"];
+  entry.env.MY_SETTING = "1";
+  const before = JSON.stringify({ mcpServers: { relay: entry } });
+  write(b.desktop, before);
+  const result = b.relay(["install", "claude-desktop", "--write"]);
+  assert.notEqual(result.status, 0, result.all);
+  assert.match(result.stderr, /carries settings relay did not write \(env\.MY_SETTING\)/);
+  assert.equal(read(b.desktop), before);
+});
+
 boxed("uninstall claude-desktop: removes relay's entry under either name", (b) => {
   write(b.desktop, JSON.stringify(DESKTOP, null, 2) + "\n");
   assert.equal(b.relay(["install", "claude-desktop", "--write"]).status, 0);
@@ -2299,6 +2347,18 @@ test("package.json, the launcher and the README agree on the minimum Node", () =
 });
 
 for (const cli of ["claude", "codex"] as const) {
+  boxed(`install ${cli}: restoring a missing marketplace also repairs a stale plugin`, (b) => {
+    b.setState(cli, { plugins: ["relay@relay-local"] });
+    const r = b.relay(["install", cli, "--write"], { FAKE_PLUGIN_VERSION: "0.0.9" });
+    assert.equal(r.status, 0, r.all);
+    const [add, remove] = cli === "claude" ? ["install", "uninstall"] : ["add", "remove"];
+    assert.deepEqual(b.changes().filter((c) => c.startsWith(`${cli} plugin `)), [
+      `${cli} plugin marketplace add ${ROOT}/adapters/${cli}`,
+      `${cli} plugin ${remove} relay@relay-local`,
+      `${cli} plugin ${add} relay@relay-local`,
+    ]);
+  });
+
   boxed(`install ${cli}: a plugin left over from an earlier version of this checkout is put in again; one at this version is left alone`, (b) => {
     assert.equal(b.relay(["install", cli, "--write"]).status, 0);
     b.forget();

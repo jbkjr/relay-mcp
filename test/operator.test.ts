@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { harness, INTERACTIVE_CLAUDE } from "./helpers.ts";
 import { otherTargets, TARGETS, targetDef } from "../dist/targets/index.js";
 // helpers.ts also gives every test file its scratch HOME (guard.test.ts).
-import { harness, INTERACTIVE_CLAUDE } from "./helpers.ts";
 
 // The subagents relay's Claude Code plugin ships (adapters/claude/relay/agents): relay:operator,
 // and relay:<target> for each target of another family that Claude reaches as shipped (plan-1.0

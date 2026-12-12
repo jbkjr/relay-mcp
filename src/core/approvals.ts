@@ -300,7 +300,8 @@ export function offLimits(node: Pick<NodeRow, "cwd" | "worktree"> & Partial<Pick
   const own = node.worktree;
   const installed = configProtection().paths;
   const codex = relayCodexProtected(node.run_id ? runConfig(node.run_id) : undefined);
-  for (const p of paths.map((x) => path.resolve(workCwd(node), x))) {
+  const asked = paths.map((x) => path.resolve(workCwd(node), x));
+  for (const p of asked) {
     const protectedCodex = [...codex.homes, ...codex.stores].find((x) => overlapsPart(p, x.path));
     if (protectedCodex) return `${p} overlaps ${protectedCodex.what} (${protectedCodex.path}), which ${which}`;
     const config = touchesConfig(p);
@@ -325,7 +326,6 @@ export function offLimits(node: Pick<NodeRow, "cwd" | "worktree"> & Partial<Pick
   }
   // Nor what decides which API key relay hands a key-only target (core/api-keys.ts keyAuthority),
   // as no grant may cover it; and while relay cannot tell where that is, nothing outside the job's own.
-  const asked = paths.map((x) => path.resolve(workCwd(node), x));
   const keys = keyAuthority();
   for (const p of asked) {
     const key = keys.dirs.find(([, d]) => pathOverlaps(p, d) || insideAnyCase(p, d) || insideAnyCase(d, p));
@@ -408,19 +408,6 @@ export async function requestApproval(
   // Consent to extensions and a call of an extension's tool are not changes to files either; a
   // harness's own check of a path is asked only for a path it would read (askableReadOnly).
   if (turn.access === "read" && !askableReadOnly(ask)) return { allow: false, note: ask.kind === "path" ? `this turn is read-only, and ${pathAccessOf(ask) === "write" ? "the agent would write there" : "relay cannot tell that the agent would only read there"}` : "this turn is read-only" };
-  // Relay's control directory and other jobs' worktrees are never a job's to change, so such a
-  // request is refused here and nobody is asked. (An approved command is another matter: it runs
-  // unconfined, which is why approving one means trusting it.)
-  // Relay's own config files too, by either name of a linked one, and any directory holding one:
-  // its config.json and mcp.json say what agents may be given and which servers run outside their
-  // sandboxes; its install record and backups (DM8) too. On macOS a name in another case is the
-  // same file (insideAnyCase).
-  // A harness's own check of a path (kind "path") is refused for the same places, read or write:
-  // allowing it would not open them (relay's sandbox decides), but nobody is asked about them.
-  if (ask.kind === "file" || ask.kind === "path") {
-    const off = offLimits(node, ask.paths ?? [], ask.kind === "path" ? "reach" : "change");
-    if (off) return { allow: false, note: off };
-  }
   // One request at a time per agent. An agent can issue several tool calls at once (parallel web
   // fetches, say); the later ones wait their turn, and are answered at once if an earlier
   // "rest of the job" approval has meanwhile covered them.
@@ -442,16 +429,16 @@ export async function requestApproval(
       try { never = checkpointNever(node.run_id, "approval"); }
       catch (err) { return { allow: false, note: (err as Error).message }; }
     }
-    const filed = tx(() => {
+    const filed = tx((): true | false | "covered" | { gone: string } | { refused: string } => {
       const gone = turnOver(nodeId, turnId);
-      if (gone) return gone;
+      if (gone) return { gone };
       // Another process may have grown the floor while this request waited in the queue.
       never = readNeverFloor(node.run_id) ?? never;
       const no = neverApprovalProblem(never, ask.kind, ask.paths ?? [], workCwd(node), pathAccessOf(ask));
-      if (no) return no;
+      if (no) return { refused: no };
       if (escalation) {
         const why = escalationRequestProblem(escalation, { id, run_id: node.run_id, node_id: nodeId, turn_id: turnId, summary: ask.summary }, never);
-        if (why) return why;
+        if (why) return { refused: why };
       }
       if (covered()) return "covered";
       if (hasPending(nodeId)) return false;
@@ -461,7 +448,7 @@ export async function requestApproval(
     });
     if (filed === "covered") return { allow: true };
     if (filed === true) break;
-    if (filed) return { allow: false, note: `the turn that asked is over (${filed})` };
+    if (filed && typeof filed === "object") return { allow: false, note: "gone" in filed ? `the turn that asked is over (${filed.gone})` : filed.refused };
     if (now() - queuedAt > cfg.approval_timeout_s * 1000) return { allow: false, note: "an earlier request from you was never answered" };
     await sleep(250);
   }
@@ -619,9 +606,10 @@ export function decide(id: string, allow: boolean, by: string, note?: string, sc
     if (allow && never) {
       try { assertNeverCurrent(r.run_id, never.hash); }
       catch (err) { return { error: (err as Error).message }; }
-      const detail = JSON.parse(r.detail_json ?? "{}");
+      let detail: { paths?: string[]; cwd?: string; path_access?: "read" | "write" | "unknown"; never_hash?: string };
+      try { detail = JSON.parse(r.detail_json ?? "{}") as typeof detail; } catch { return { error: `request ${id} has unreadable detail_json` }; }
       const node = getNode(r.node_id);
-      const why = neverApprovalProblem(never, r.kind, detail.paths ?? [], node ? workCwd(node) : detail.cwd, detail.path_access);
+      const why = neverApprovalProblem(never, r.kind, detail.paths ?? [], node ? workCwd(node) : detail.cwd ?? "", detail.path_access);
       if (why) return { error: why };
       if (detail.never_hash && detail.never_hash !== never.hash) {
         db().prepare("UPDATE requests SET status = 'expired', decided_at = ? WHERE id = ? AND status = 'pending'").run(now(), id);

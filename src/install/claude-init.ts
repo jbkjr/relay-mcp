@@ -20,7 +20,7 @@ import { executable } from "../core/executables.js";
  * during the probe either. The probe never makes the link: without it, it is not run and says so.
  * `versionProblem` is the turn's check on Claude's version for that link.
  */
-export async function claudeInitProblem(bin: string, selected: NodeJS.ProcessEnv, versionProblem: () => string | null): Promise<string | null> {
+export async function claudeInitProblem(bin: string, selected: NodeJS.ProcessEnv, versionProblem: () => string | null, version?: number[] | null): Promise<string | null> {
   let dir: string | undefined;
   try {
     dir = privateTurnTemp(ensurePrivateRoot(nativeTempRoot()), "");
@@ -33,7 +33,8 @@ export async function claudeInitProblem(bin: string, selected: NodeJS.ProcessEnv
     delete (env as NodeJS.ProcessEnv).CLAUDECODE;
     const settings = path.join(dir, "settings.json");
     // The same plugin settings a turn on this version gets: cc-plugin-privacy left on where relay keeps it.
-    fs.writeFileSync(settings, JSON.stringify({ ...claudeSkillIsolation(dir, env, installedVersion("claude", bin, selected)), disableAllHooks: true,
+    const resolvedVersion = version !== undefined ? version : installedVersion("claude", bin, selected);
+    fs.writeFileSync(settings, JSON.stringify({ ...claudeSkillIsolation(dir, env, resolvedVersion), disableAllHooks: true,
       fastMode: false, env: { TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: "0" } }));
     let exe: string;
     try { exe = executable(bin, (env as NodeJS.ProcessEnv).PATH); }

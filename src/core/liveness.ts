@@ -3,7 +3,7 @@
 // nothing here stops or limits anything (no timeouts by default; decided 2026-10-15).
 import fs from "node:fs";
 import path from "node:path";
-import { nodeDir } from "./config.js";
+import { runDir } from "./config.js";
 import { db, now, runConfig, type NodeRow, type TurnRow } from "./db.js";
 import { filterRefusal, git, jobTree } from "./git.js";
 
@@ -39,7 +39,7 @@ export function liveness(n: NodeRow, opts: { activity?: boolean } = {}): Record<
   let last = Math.max(turn.started_at, turn.activity_at ?? 0);
   try {
     // Anything the agent's harness writes counts, not only the tool calls it starts.
-    last = Math.max(last, Math.round(fs.statSync(n.log_path ?? path.join(nodeDir(n.run_id, n.id), "agent.log")).mtimeMs));
+    last = Math.max(last, Math.round(fs.statSync(n.log_path ?? path.join(runDir(n.run_id), "nodes", n.id, "agent.log")).mtimeMs));
   } catch {
     // No log yet: the agent is still starting.
   }

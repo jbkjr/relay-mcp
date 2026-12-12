@@ -56,6 +56,13 @@ each on by default there: `code_mode_host_grpc`, `code_mode_host_output_truncati
   them. Since 0.170.0 they also count any request to the plugin service (`/backend-api/ps/`), which
   catches its MCP endpoint (`ps/mcp`, seen with plugins on).
 
+On 0.176.0 and later, sixteen more default-on features must be pinned false and listed false
+(`STAGE2_FEATURES_OFF_0176`, [design](../codex-confinement-design.md) §2.5), while `daemon_updates`
+(stripped from CLI overrides by Codex and used only by `app-server-daemon`) is admitted in
+`STAGE2_FEATURES_ALLOWED_ON`. From 0.175.0, `EnvironmentManager::default_environment_ids()` returns
+every registered environment when `local` is on (`["local", "relay"]`), so item 11's positive
+controls (`BARE_RES` and `GOAL`) pass `environment_id: "local"` to exercise the local escape.
+
 Item 12's discovery control is feasible without a vendor account. At `rust-v0.166.0`, the
 [upstream startup test](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/app-server/tests/suite/v2/plugin_list.rs#L1964-L2042)
 uses a scratch ChatGPT login and `chatgpt_base_url` pointing to a local mock. Its

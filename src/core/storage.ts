@@ -70,7 +70,7 @@ export function rotateLog(file: string, max: number | null, incoming = 0): strin
       // Otherwise a directory that cannot be written: the move below says why, in its own words.
       if ((err as NodeJS.ErrnoException).code === "EEXIST") {
         const held = fs.statSync(lock, { throwIfNoEntry: false });
-        if (held && Date.now() - held.mtimeMs < LOCK_STALE_MS) return null;
+        if (!held || Date.now() - held.mtimeMs < LOCK_STALE_MS) return null;
         // Left by a process killed while it rotated: taken over.
         locked = true;
       }
